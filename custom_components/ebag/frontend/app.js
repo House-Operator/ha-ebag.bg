@@ -7,6 +7,7 @@
  * and components only draw what it holds.
  */
 
+import { STATE, ScanFlow } from "./lib/scan-flow.js";
 import { DEFAULT_VIEW } from "./lib/cart-view.js";
 import { el } from "./components/dom.js";
 import { appBar, footer, navTabs, staleBanner, statusBar, unavailableCards } from "./components/shell.js";
@@ -47,7 +48,8 @@ export class EbagApp extends HTMLElement {
     this._quietSince = 0;
     this._lastCode = "";
     this._lastTime = 0;
-    this._busy = false;
+    this._flow = new ScanFlow(); // the scan-to-cart flow: what is being identified, confirmed or added
+    this._mapBusy = false; // a scan that only maps a barcode is being handled
     this._torchSupported = false;
     this._torchOn = false;
     this._zoom = null; // {min, max, step, value} when the camera can zoom
@@ -67,8 +69,6 @@ export class EbagApp extends HTMLElement {
     this._pictures = { shown: new Set(), failed: new Set() }; // image ids
     this._pendingQty = new Map(); // product id -> {quantity, item, timer}
     this._pendingMap = null; // {product_id, name}: the next scan maps to this product
-    this._unknown = null; // barcode waiting for a product
-    this._add = null; // {product, quantity, inCart, barcode, note}: the "how many?" sheet
     this._working = false; // a change or refresh is running
     this._syncedAt = null;
     this._codeDraft = "";
@@ -332,46 +332,144 @@ export class EbagApp extends HTMLElement {
     return box;
   }
 
-  // ---- adding -----------------------------------------------------------
+  // ---- the scan flow ----------------------------------------------------
+  // The rules (nothing reaches the cart without a confirmation, no retry by itself, one
+  // product at a time, late answers ignored) are in lib/scan-flow.js. This part carries out
+  // what the flow asks for and shows what it holds.
 
-  /* Looks a product up and opens the "how many?" sheet for it. */
-  async _openAdd(productId, { barcode = null, note = null } = {}) {
-    const account = this._account;
-    if (!account?.device_id) throw new Error("Choose an eBag account first.");
-    const product = await this._ws("ebag/product", {
-      entry_id: account.entry_id,
-      product_id: Number(productId),
-    });
-    const line = account.items.find((item) => item.product_id === product.product_id);
-    this._add = { product, barcode, note, quantity: "1", inCart: line?.quantity ?? 0 };
-    this._view = "scanner";
-    this._unknown = null;
-    this._status = null;
-    this._render();
-    this.shadowRoot.querySelector(".sheet")?.scrollIntoView({ block: "nearest", behavior: "smooth" });
+  /* The "how many?" sheet, or null. */
+  get _add() {
+    return this._flow.sheet;
   }
 
-  _closeAdd() {
-    this._add = null;
+  /* The scanned barcode that is waiting for a product, or null. */
+  get _unknown() {
+    return this._flow.unmappedBarcode;
+  }
+
+  get _busy() {
+    return this._flow.state === STATE.IDENTIFYING;
+  }
+
+  /* Gives the flow an event and does what it asks for. Nothing else adds to the cart. */
+  _flowEvent(event) {
+    for (const effect of this._flow.dispatch(event)) {
+      if (effect.type === "identify") this._identify(effect);
+      else if (effect.type === "add") this._performAdd(effect);
+    }
+    this._render();
+  }
+
+  /* Looks up a barcode or a product. Only reports what it found: it never adds. */
+  async _identify({ requestId, by, code, productId, barcode }) {
+    const account = this._account;
+    const current = () => this._flow.isCurrent(requestId);
+    try {
+      let id = productId;
+      let found = barcode;
+      if (by === "barcode") {
+        const lookup = await this._ws("ebag/lookup_barcode", { barcode: code });
+        if (!current()) return;
+        if (lookup.problem) {
+          // Checked on the server before anything is sent to eBag: a wrong check digit means
+          // the camera misread the bars.
+          this._beep(false);
+          const message =
+            lookup.problem === "check_digit"
+              ? `${lookup.barcode} was misread (its check digit is wrong). Scan it again.`
+              : `${lookup.barcode} cannot be used as a barcode.`;
+          this._status = { text: message, kind: "error" };
+          this._flowEvent({ type: "IDENTIFY_FAILED", requestId, message, kind: "misread" });
+          this._resumeScanning();
+          return;
+        }
+        if (!lookup.mapping) {
+          this._noteUnknown(lookup.barcode);
+          this._status = { text: `${code} is not mapped yet. Choose its product below.`, kind: "" };
+          this._flowEvent({ type: "NOT_MAPPED", requestId, code: lookup.barcode });
+          return;
+        }
+        id = lookup.mapping.product_id;
+        found = lookup.barcode;
+      }
+      if (!account?.device_id) throw new Error("Choose an eBag account first.");
+      const product = await this._ws("ebag/product", { entry_id: account.entry_id, product_id: Number(id) });
+      if (!current()) return;
+      const line = account.items.find((item) => item.product_id === product.product_id);
+      this._status = null;
+      this._flowEvent({ type: "IDENTIFIED", requestId, product, inCart: line?.quantity ?? 0, barcode: found });
+      this.shadowRoot.querySelector(".sheet")?.scrollIntoView({ block: "nearest", behavior: "smooth" });
+    } catch (err) {
+      if (!current()) return;
+      this._flowEvent({ type: "IDENTIFY_FAILED", requestId, message: err.message || String(err) });
+    }
+  }
+
+  /* Sends the add the person confirmed. Its result goes back into the flow; a failure is
+   * shown with "Try again", and is never repeated by itself. */
+  async _performAdd({ requestId, productId, quantity }) {
+    const account = this._account;
+    const product = this._flow.context.product;
+    this._working = true;
+    this._render();
+    let added = false;
+    try {
+      await this._call(
+        "add_to_cart",
+        { device_id: account.device_id, product_id: productId, quantity },
+        { response: false }
+      );
+      added = true;
+      if (this._entryId === account.entry_id) await this._fetchAccount();
+      else await this._load();
+      this._status = { text: `Added ${formatQuantity(quantity)} × ${product?.name ?? productId}.`, kind: "ok" };
+    } catch (err) {
+      const message = err.message || String(err);
+      if (added) {
+        this._status = { text: `Added, but the cart could not be read again: ${message}`, kind: "error" };
+      } else {
+        this._status = null;
+        this._flow.dispatch({ type: "ADD_FAILED", requestId, message });
+      }
+    } finally {
+      this._working = false;
+    }
+    if (added) this._flow.dispatch({ type: "ADD_OK", requestId });
     this._lastTime = Date.now(); // do not re-read the barcode that is still in front of the camera
     this._render();
     this._resumeScanning();
   }
 
-  _confirmAdd() {
-    const { product, quantity } = this._add;
-    const amount = Number(String(quantity).replace(",", "."));
-    if (!Number.isFinite(amount) || amount <= 0) {
-      this._setStatus("Enter a quantity above 0.", "error");
-      return undefined;
+  /* The person looked a product up by its ID. */
+  _lookupProduct(productId) {
+    if (!this._flow.accepts({ type: "LOOKUP_PRODUCT", productId })) {
+      this._setStatus("Finish or cancel the product that is waiting first.", "error");
+      return;
     }
-    this._add = null;
-    this._lastTime = Date.now();
-    return this._cartAction(
-      "add_to_cart",
-      { product_id: product.product_id, quantity: amount },
-      `Added ${formatQuantity(amount)} × ${product.name}.`
-    ).then(() => this._resumeScanning());
+    this._status = null;
+    this._flowEvent({ type: "LOOKUP_PRODUCT", productId });
+  }
+
+  _setAddQuantity(value, { render = false } = {}) {
+    this._flow.dispatch({ type: "SET_QUANTITY", value });
+    if (render) this._render();
+  }
+
+  /* "Add to cart" on the sheet. The flow checks the quantity and is the only way to an add. */
+  _confirmAdd() {
+    this._flowEvent({ type: "CONFIRM" });
+  }
+
+  /* Cancel on the sheet, "Map later", or dismissing a failure: nothing is added. */
+  _cancelFlow() {
+    this._flowEvent({ type: "CANCEL" });
+    this._lastTime = Date.now(); // do not re-read the barcode that is still in front of the camera
+    this._resumeScanning();
+  }
+
+  /* After a failure: ask again (an add asks for confirmation again, a lookup scans again). */
+  _retryFlow() {
+    this._flowEvent({ type: "RETRY" });
   }
 
   // ---- scanning ---------------------------------------------------------
@@ -379,9 +477,13 @@ export class EbagApp extends HTMLElement {
   async _onCode(raw, format = "") {
     const code = String(raw).trim();
     const now = Date.now();
-    if (!code || this._busy || this._add || this._working) return;
+    if (!code || this._working) return;
     if (now < this._pausedUntil) return;
     if (code === this._lastCode && now - this._lastTime < SAME_CODE_PAUSE_MS) return;
+    // A scan that only maps a barcode never touches the cart; everything else goes
+    // through the flow, which ignores a code while a product is still being dealt with.
+    const mapOnly = this._view === "barcodes" || this._pendingMap;
+    if (mapOnly ? this._mapBusy : !this._flow.accepts({ type: "CODE", code })) return;
     // Accepted. Everything is claimed here, before the first await, so the next
     // frames of the same barcode find the door shut.
     this._pausedUntil = now + READ_PAUSE_MS;
@@ -390,47 +492,27 @@ export class EbagApp extends HTMLElement {
     this._setRead(code, format);
     this._lastCode = code;
     this._lastTime = now;
-    this._busy = true;
+    if (!mapOnly) {
+      this._flowEvent({ type: "CODE", code });
+      return;
+    }
+    this._mapBusy = true;
     try {
-      await this._handleCode(code);
+      await this._handleMapCode(code);
     } catch (err) {
       this._setStatus(err.message || String(err), "error");
     } finally {
-      this._busy = false;
+      this._mapBusy = false;
     }
   }
 
-  async _handleCode(code) {
+  async _handleMapCode(code) {
     if (this._pendingMap) {
       await this._map(code, this._pendingMap.product_id);
       this._pendingMap = null;
       return;
     }
-    const found = await this._ws("ebag/lookup_barcode", { barcode: code });
-    if (this._view === "barcodes") {
-      this._captureCode(found);
-      return;
-    }
-    if (found.problem) {
-      // Checked on the server before anything is sent to eBag: a wrong check digit means
-      // the camera misread the bars.
-      this._beep(false);
-      this._setStatus(
-        found.problem === "check_digit"
-          ? `${found.barcode} was misread (its check digit is wrong). Scan it again.`
-          : `${found.barcode} cannot be used as a barcode.`,
-        "error"
-      );
-      this._resumeScanning();
-      return;
-    }
-    if (!found.mapping) {
-      this._noteUnknown(found.barcode);
-      this._unknown = found.barcode;
-      this._setStatus(`${code} is not mapped yet. Choose its product below.`, "");
-      return;
-    }
-    await this._openAdd(found.mapping.product_id, { barcode: found.barcode });
+    this._captureCode(await this._ws("ebag/lookup_barcode", { barcode: code }));
   }
 
   /* On the barcodes page a scan does not touch the cart: it fills in the form. */
@@ -474,7 +556,6 @@ export class EbagApp extends HTMLElement {
     if (this._view === view) return;
     this._leaveScanning();
     this._view = view;
-    this._unknown = null;
     this._status = null;
     this._render();
     if (view === "barcodes") await this._load(); // codes scanned elsewhere (automations, other devices)
@@ -483,7 +564,7 @@ export class EbagApp extends HTMLElement {
   _leaveScanning() {
     this._stopCamera();
     this._closeNative();
-    this._add = null;
+    this._flow.dispatch({ type: "RESET" });
     this._pendingMap = null;
   }
 
@@ -505,7 +586,7 @@ export class EbagApp extends HTMLElement {
   /* The next scan maps to this product. `view` is the page to show it on. */
   _scanFor(item, view = null) {
     this._pendingMap = { product_id: item.product_id, name: item.name };
-    this._unknown = null;
+    this._flow.dispatch({ type: "RESET" });
     this._status = null;
     if (view) this._view = view;
     this._render();
@@ -515,7 +596,6 @@ export class EbagApp extends HTMLElement {
 
   async _map(barcode, productId) {
     const result = await this._call("map_barcode", { barcode, product_id: Number(productId) });
-    this._unknown = null;
     if (this._mapDraft.barcode === result.barcode) this._mapDraft = { barcode: "", product: "" };
     this._unknownDrafts.delete(result.barcode);
     this._status = { text: `Mapped ${result.barcode} to ${result.name}`, kind: "ok" };
@@ -525,7 +605,14 @@ export class EbagApp extends HTMLElement {
 
   async _mapAndAdd(barcode, productId) {
     const result = await this._map(barcode, productId);
-    await this._openAdd(productId, { barcode: result.barcode, note: `Mapped ${result.barcode} to this product.` });
+    // Only if the person has not backed out of this barcode in the meantime.
+    if (this._flow.unmappedBarcode !== barcode) return;
+    this._flowEvent({
+      type: "LOOKUP_PRODUCT",
+      productId,
+      barcode: result.barcode,
+      note: `Mapped ${result.barcode} to this product.`,
+    });
   }
 
   async _unmap(barcode) {
@@ -549,6 +636,7 @@ export class EbagApp extends HTMLElement {
     this._stopCamera();
     this._hookBus();
     this._nativeOpen = true;
+    this._flow.dispatch({ type: "START" });
     this._lastSource = "native";
     external.fireMessage({
       type: "bar_code/scan",
@@ -633,6 +721,7 @@ export class EbagApp extends HTMLElement {
       return;
     }
     this._closeNative();
+    this._flow.dispatch({ type: "START" });
     this._lastSource = "camera";
     this._setStatus("Starting the camera…", "");
     try {
@@ -723,6 +812,7 @@ export class EbagApp extends HTMLElement {
   }
 
   _stopCamera() {
+    this._flow.dispatch({ type: "STOP" });
     this._stream?.getTracks().forEach((track) => track.stop());
     this._stream = null;
     this._torchOn = false;

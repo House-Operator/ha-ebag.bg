@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 from collections import OrderedDict
 from http import HTTPStatus
 from pathlib import Path
@@ -15,7 +16,6 @@ from homeassistant.components.http import KEY_HASS, HomeAssistantView, StaticPat
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
-from homeassistant.loader import async_get_integration
 
 from .api import EbagError, EbagNotFoundError
 from .api.models import product_image_url
@@ -106,11 +106,25 @@ async def async_setup_frontend(hass: HomeAssistant) -> None:
         websocket_api.async_register_command(hass, command)
 
 
+def _assets_version() -> str:
+    """A short fingerprint of the panel's files.
+
+    It goes in the panel's address, so a phone or browser that cached an older script
+    loads the new one as soon as the files change. The integration's version number
+    cannot do this: it stays the same between updates.
+    """
+    digest = hashlib.sha256()
+    for path in sorted(FRONTEND_DIR.glob("*.js")):
+        digest.update(path.name.encode())
+        digest.update(path.read_bytes())
+    return digest.hexdigest()[:12]
+
+
 async def async_register_panel(hass: HomeAssistant) -> None:
     """Show the scanner in the sidebar (once, however many accounts there are)."""
     if PANEL_URL_PATH in hass.data.get(frontend.DATA_PANELS, {}):
         return
-    version = (await async_get_integration(hass, DOMAIN)).version
+    version = await hass.async_add_executor_job(_assets_version)
     await panel_custom.async_register_panel(
         hass,
         webcomponent_name=PANEL_ELEMENT,

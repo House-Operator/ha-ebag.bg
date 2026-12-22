@@ -130,6 +130,15 @@ barcode detector for web pages, so the panel bundles the
 [ZXing](https://github.com/zxing-js/library) decoder (Apache-2.0); where the browser has a
 detector (Android Chrome) that is used first.
 
+#### After an update
+
+The panel's script is requested with a fingerprint of its files in the address, so a browser
+or the app loads the new script as soon as it changes. Restart Home Assistant after
+updating, then close and reopen the app or reload the page. If the panel still shows old
+screens (for example no totals), clear the app's cache: in the Home Assistant app on iOS,
+*Settings → Companion App → Debugging → Reset frontend cache*, or on Android *Settings →
+Companion app → Troubleshooting → Reset frontend cache*.
+
 ### Managing mappings
 
 *Settings → Devices & services → eBag → Configure* offers *Map a barcode to a product*

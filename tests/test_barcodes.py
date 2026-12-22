@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import re
+from pathlib import Path
+from typing import Any
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -31,6 +34,7 @@ from custom_components.ebag.panel import (
     _ws_product,
     _ws_refresh,
     _ws_retry,
+    async_register_panel,
 )
 
 from .conftest import make_entry
@@ -860,3 +864,28 @@ async def test_mappings_saved_before_pictures_were_kept_still_load(
     mapping = store.get(BARCODE)
     assert (mapping.product_id, mapping.image_id) == (414458, None)
     assert store.unknown() == []
+
+
+async def test_panel_address_changes_when_the_script_changes(
+    hass: HomeAssistant, tmp_path: Path
+) -> None:
+    (tmp_path / "ebag-scanner.js").write_text("// version one")
+    registered: list[str] = []
+
+    async def _register(hass: HomeAssistant, **kwargs: Any) -> None:
+        registered.append(kwargs["module_url"])
+
+    with (
+        patch("custom_components.ebag.panel.FRONTEND_DIR", tmp_path),
+        patch("custom_components.ebag.panel.panel_custom.async_register_panel", _register),
+    ):
+        await async_register_panel(hass)
+        (tmp_path / "ebag-scanner.js").write_text("// version two")
+        await async_register_panel(hass)
+        (tmp_path / "ebag-scanner.js").write_text("// version two")
+        await async_register_panel(hass)
+
+    first, second, third = registered
+    assert re.fullmatch(r"/ebag_static/ebag-scanner\.js\?v=[0-9a-f]{12}", first)
+    assert first != second  # a changed script gets a new address, so caches are bypassed
+    assert second == third  # the same script keeps its address

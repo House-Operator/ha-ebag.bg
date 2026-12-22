@@ -5,7 +5,7 @@
   "description": "Checks for the panel in custom_components/ebag/frontend (dev only; nothing here is shipped).",
   "scripts": {
     "lint": "eslint custom_components/ebag/frontend tests/js",
-    "test": "node --test tests/js"
+    "test": "node --test \"tests/js/*.test.js\""
   },
   "devDependencies": {
     "eslint": "^9.0.0",

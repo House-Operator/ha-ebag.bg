@@ -516,3 +516,191 @@ test("editing a mapping sends only what changed, and conflicts ask first", async
   await later(60);
   assert.deepEqual(calls.filter((c) => c.type === "ebag/edit_mapping").map((c) => c.replace), [false, true]);
 });
+
+// ---- finding products to add ---------------------------------------------------------
+
+const BOUGHT = {
+  product_id: 531871, name: "Банани", name_en: "Bananas", image_id: null, unit_weight_text: "1 кг",
+  price_eur: "1.86", available: null, barcodes: [], orders: 4, bought_before: true,
+};
+const FOUND = {
+  product_id: 649386, name: "Био Банани от Балев", name_en: null, image_id: null, unit_weight_text: null,
+  price_eur: "3.79", available: false, barcodes: [], orders: 0, bought_before: false,
+};
+const CART_LINE = {
+  product_id: 4618, name: "Салата", name_en: null, quantity: 2, unit_price_eur: "1.79", line_total_eur: "3.58",
+  image_id: null, available: true, barcode: null, barcodes: [], unit_weight_text: null, price_trend: null,
+};
+
+/* Answers for a search: what was bought alone, then with eBag's. */
+function searching(extra = {}) {
+  return {
+    "ebag/search_products": (m) => ({
+      query: m.query,
+      items: m.live ? [BOUGHT, FOUND] : [BOUGHT],
+      bought: 1,
+      live: Boolean(m.live),
+      live_error: null,
+    }),
+    ...extra,
+  };
+}
+
+async function typeInto(app, id, value, wait = 300) {
+  const box = app.shadowRoot.getElementById(id);
+  box.value = value;
+  box.dispatchEvent(new Event("input"));
+  await later(wait);
+}
+
+const searchesAsked = (calls) => calls.filter((c) => c.type === "ebag/search_products");
+const buttonNamed = (app, label) => [...app.shadowRoot.querySelectorAll("button")].find((b) => b.textContent === label);
+
+test("searching the cart shows what was bought at once, then what eBag found", async () => {
+  const gate = deferred();
+  const { app, calls } = await mount(
+    searching({
+      "ebag/search_products": (m) =>
+        m.live
+          ? gate.promise
+          : { query: m.query, items: [BOUGHT], bought: 1, live: false, live_error: null },
+    })
+  );
+  await app._showView("cart");
+  await typeInto(app, "ebag-cart-search", "банани");
+  assert.match(text(app), /Банани/, "the products bought before are shown while eBag is asked");
+  assert.match(text(app), /Searching eBag/);
+  assert.doesNotMatch(text(app), /Балев/);
+  gate.resolve({ query: "банани", items: [BOUGHT, FOUND], bought: 1, live: true, live_error: null });
+  await later(20);
+  assert.match(text(app), /Балев/);
+  assert.match(text(app), /2 products found/);
+  assert.deepEqual(searchesAsked(calls).map((c) => Boolean(c.live)), [false, true]);
+});
+
+test("a search with one letter asks nothing", async () => {
+  const { app, calls } = await mount(searching());
+  await app._showView("cart");
+  await typeInto(app, "ebag-cart-search", "б");
+  assert.equal(searchesAsked(calls).length, 0);
+  assert.equal(app.shadowRoot.querySelector(".find").hidden, true);
+});
+
+test("when eBag's search cannot be reached the bought products stay and the person is told", async () => {
+  const { app } = await mount(
+    searching({
+      "ebag/search_products": (m) => ({
+        query: m.query, items: [BOUGHT], bought: 1, live: Boolean(m.live), live_error: m.live ? "down" : null,
+      }),
+    })
+  );
+  await app._showView("cart");
+  await typeInto(app, "ebag-cart-search", "банани");
+  assert.match(text(app), /Банани/);
+  assert.match(text(app), /could not be reached/);
+});
+
+test("a search that fails altogether is shown, not hidden", async () => {
+  const { app } = await mount(
+    searching({ "ebag/search_products": () => Promise.reject(new Error("boom")) })
+  );
+  await app._showView("cart");
+  await typeInto(app, "ebag-cart-search", "банани");
+  assert.match(text(app), /The search failed: boom/);
+});
+
+test("an older search answer never replaces a newer one", async () => {
+  const slow = deferred();
+  const { app } = await mount(
+    searching({
+      "ebag/search_products": (m) =>
+        m.query === "бан"
+          ? slow.promise
+          : { query: m.query, items: [FOUND], bought: 0, live: Boolean(m.live), live_error: null },
+    })
+  );
+  await app._showView("cart");
+  await typeInto(app, "ebag-cart-search", "бан");
+  await typeInto(app, "ebag-cart-search", "био");
+  slow.resolve({ query: "бан", items: [BOUGHT], bought: 1, live: false, live_error: null });
+  await later(20);
+  const found = app.shadowRoot.querySelector(".find").textContent;
+  assert.match(found, /Балев/);
+  assert.doesNotMatch(found, /531871|bought 4 times/, "the older answer was ignored");
+});
+
+test("Add on a result asks how many on the cart page and adds nothing until confirmed", async () => {
+  const { app, adds, calls } = await mount(
+    searching({ "ebag/product": (m) => ({ ...PRODUCT, product_id: m.product_id, name: "Банани" }) })
+  );
+  await app._showView("cart");
+  await typeInto(app, "ebag-cart-search", "банани");
+  buttonNamed(app, "Add").click();
+  await later(30);
+  assert.equal(app._view, "cart", "the person stays where they searched");
+  assert.equal(app._flow.state, "awaiting_confirmation");
+  assert.equal(calls.find((c) => c.type === "ebag/product").product_id, 531871);
+  assert.match(text(app), /How many\?/);
+  assert.equal(adds().length, 0);
+  app._confirmAdd();
+  await later(30);
+  assert.equal(adds().length, 1);
+  assert.equal(adds()[0].service_data.product_id, 531871);
+});
+
+test("cancelling a product chosen from a search adds nothing", async () => {
+  const { app, adds } = await mount(searching());
+  await app._showView("cart");
+  await typeInto(app, "ebag-cart-search", "банани");
+  buttonNamed(app, "Add").click();
+  await later(30);
+  app._cancelFlow();
+  await later(10);
+  assert.equal(adds().length, 0);
+  assert.equal(app._add, null);
+});
+
+test("a result that is in the cart says how many", async () => {
+  const account = { ...ACCOUNT, items: [CART_LINE] };
+  const { app } = await mount(
+    searching({
+      "ebag/overview": { accounts: [account], unavailable: [], mappings: [], unknown: [], history: null, assets_version: "v" },
+      "ebag/search_products": (m) => ({
+        query: m.query, items: [{ ...BOUGHT, product_id: 4618, name: "Салата" }], bought: 1, live: Boolean(m.live), live_error: null,
+      }),
+    })
+  );
+  await app._showView("cart");
+  await typeInto(app, "ebag-cart-search", "салата");
+  assert.match(app.shadowRoot.querySelector(".find").textContent, /in the cart: 2/);
+});
+
+test("the cart search still filters the lines of the cart", async () => {
+  const account = { ...ACCOUNT, items: [CART_LINE, { ...CART_LINE, product_id: 7, name: "Сирене" }] };
+  const { app } = await mount(
+    searching({
+      "ebag/overview": { accounts: [account], unavailable: [], mappings: [], unknown: [], history: null, assets_version: "v" },
+    })
+  );
+  await app._showView("cart");
+  await typeInto(app, "ebag-cart-search", "сирене");
+  assert.equal(app.shadowRoot.querySelectorAll(".cart-list .item").length, 1);
+});
+
+test("an unknown barcode can be mapped to a product found by name, and still asks how many", async () => {
+  const { app, adds, calls } = await mount(
+    searching({
+      "ebag/lookup_barcode": (m) => ({ barcode: m.barcode, mapping: null }),
+      "ebag/map_barcode": (m) => mapped(m.barcode, m.product_id, "Банани"),
+      "ebag/product": (m) => ({ ...PRODUCT, product_id: m.product_id, name: "Банани" }),
+    })
+  );
+  await scan(app);
+  assert.equal(app._flow.state, "unmapped");
+  await typeInto(app, "ebag-map-search", "банани");
+  buttonNamed(app, "Map to this").click();
+  await later(40);
+  assert.deepEqual(mapsAsked(calls).map((c) => [c.barcode, c.product_id]), [[CODE, 531871]]);
+  assert.equal(app._flow.state, "awaiting_confirmation");
+  assert.equal(adds().length, 0);
+});

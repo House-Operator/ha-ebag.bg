@@ -52,6 +52,9 @@ export const STYLE = `
   .toolbar input, .toolbar select { width: 100%; min-width: 0; }
   .empty { padding: var(--ebag-space-3) 0; }
   @media (min-width: 700px) { .toolbar { grid-template-columns: minmax(0, 2fr) minmax(0, 1fr) minmax(0, 1fr); } }
+  .toolbar.single { grid-template-columns: minmax(0, 1fr); }
+  .find { margin-top: var(--ebag-space-3, 16px); padding-top: var(--ebag-space-2); border-top: 1px solid var(--ebag-border); }
+  .find h3 { margin: 0 0 var(--ebag-space-1, 4px); font-size: 15px; }
   .catalog-toolbar { grid-template-columns: minmax(0, 1fr); }
   @media (min-width: 700px) { .catalog-toolbar { grid-template-columns: minmax(0, 2fr) minmax(0, 1fr); } }
   details.more { margin: var(--ebag-space-1) 0; }

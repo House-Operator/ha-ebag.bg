@@ -51,9 +51,9 @@ class FakeEbag:
         self.otp_secret: str | None = None
         self.orders_status = 200
         self.cart_body: str | None = None
-        # Models a site that only shows the cart after the session requested a page.
-        self.cart_needs_page_view = False
-        self.page_views: dict[str, list[str]] = {}
+        # Sessions signed in without the fetch-metadata headers are only half-trusted.
+        self.half_trusted: set[str] = set()
+        self.seen_headers: list[dict[str, str]] = []
         self.cart = load_fixture("cart_filled.json")
         self.posts: list[tuple[str, dict[str, str]]] = []
         self._issued = 0
@@ -62,13 +62,15 @@ class FakeEbag:
         """Invalidate every session, as the site does after a timeout."""
         self.sessions.clear()
 
+    def _half_trusted(self, request: web.Request) -> bool:
+        return request.cookies.get("sessionid") in self.half_trusted
+
     def is_signed_in(self, request: web.Request) -> bool:
         return request.cookies.get("sessionid") in self.sessions
 
     def app(self) -> web.Application:
         app = web.Application()
         app.router.add_get("/", self._home)
-        app.router.add_get("/cart/", self._home)
         app.router.add_post("/login/complete", self._login)
         app.router.add_get("/user/json", self._user)
         app.router.add_get("/orders/list/json", self._orders)
@@ -78,17 +80,13 @@ class FakeEbag:
         return app
 
     async def _home(self, request: web.Request) -> web.Response:
-        if "metadata_only" in request.query:
-            self.page_views.setdefault(request.cookies.get("sessionid", ""), []).append(
-                request.path
-            )
-            return web.json_response({})
         response = web.Response(text="<html></html>", content_type="text/html")
         response.set_cookie("csrftoken", "csrf-token")
         return response
 
     async def _login(self, request: web.Request) -> web.Response:
         self.login_count += 1
+        self.seen_headers.append(dict(request.headers))
         if request.headers.get("X-CSRFToken") != request.cookies.get("csrftoken"):
             return web.json_response({"detail": "CSRF"}, status=403)
         form = await request.post()
@@ -100,6 +98,8 @@ class FakeEbag:
         self._issued += 1
         session_id = f"session-{self._issued}"
         self.sessions.add(session_id)
+        if request.headers.get("Sec-Fetch-Site") != "same-origin":
+            self.half_trusted.add(session_id)
         response = web.json_response({"valid": True, "redirect": "/", "user_id": USER_ID})
         response.set_cookie("sessionid", session_id, httponly=True)
         return response
@@ -119,8 +119,7 @@ class FakeEbag:
     async def _cart(self, request: web.Request) -> web.Response:
         if self.cart_body is not None:
             return web.Response(text=self.cart_body, content_type="application/json")
-        viewed = request.cookies.get("sessionid", "") in self.page_views
-        if not self.is_signed_in(request) or (self.cart_needs_page_view and not viewed):
+        if not self.is_signed_in(request) or self._half_trusted(request):
             return web.json_response(load_fixture("cart_empty.json"))
         return web.json_response(self._cart_with_total())
 
@@ -195,6 +194,7 @@ def make_entry(**data_overrides: Any) -> MockConfigEntry:
     """A configured account."""
     return MockConfigEntry(
         domain=DOMAIN,
+        version=2,
         title="eBag Test",
         unique_id=str(USER_ID),
         data={

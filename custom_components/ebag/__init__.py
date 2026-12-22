@@ -57,6 +57,16 @@ async def async_setup_entry(hass: HomeAssistant, entry: EbagConfigEntry) -> bool
     return True
 
 
+async def async_migrate_entry(hass: HomeAssistant, entry: EbagConfigEntry) -> bool:
+    """Migrate an entry to the current version."""
+    if entry.version == 1:
+        # Sessions saved by version 1 were signed in without the fetch-metadata
+        # headers, which the site only half-trusts. Sign in again.
+        data = {key: value for key, value in entry.data.items() if key != CONF_SESSION_ID}
+        hass.config_entries.async_update_entry(entry, data=data, version=2)
+    return True
+
+
 async def async_unload_entry(hass: HomeAssistant, entry: EbagConfigEntry) -> bool:
     """Unload a config entry."""
     return await hass.config_entries.async_unload_platforms(entry, PLATFORMS)

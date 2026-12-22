@@ -31,8 +31,14 @@ CSRF_COOKIE = "csrftoken"
 REQUEST_TIMEOUT = aiohttp.ClientTimeout(total=30)
 USER_AGENT = "ha-ebag (Home Assistant custom integration)"
 
-# Pages whose metadata the website requests before it reads the cart.
-_CART_PAGES = ("/", "/cart/")
+# The headers a browser adds to the website's own script requests. Without them the
+# site only half-trusts a signed-in session: the cart is hidden, and endpoints such as
+# the current order answer 403.
+_FETCH_METADATA = {
+    "Sec-Fetch-Dest": "empty",
+    "Sec-Fetch-Mode": "cors",
+    "Sec-Fetch-Site": "same-origin",
+}
 
 # HTTP statuses the site uses for a missing or expired session.
 _UNAUTHENTICATED_STATUSES = frozenset({401, 403})
@@ -154,20 +160,8 @@ class EbagClient:
         return [OrderSummary.from_api(order) for order in results]
 
     async def async_get_cart(self) -> Cart:
-        """Return the current cart.
-
-        A signed-in session can be answered with "no cart" (`id` is null) until a
-        page has been requested, as the website does before it reads the cart. In
-        that case the pages are requested and the cart is asked for again.
-        """
-        raw = await self._call("GET", "/cart/json")
-        for page in _CART_PAGES:
-            if _has_cart(raw):
-                break
-            _LOGGER.debug("No cart for the session, requesting %s first", page)
-            await self._call("GET", page, params={"metadata_only": "1"})
-            raw = await self._call("GET", "/cart/json")
-        cart = Cart.from_api(raw)
+        """Return the current cart."""
+        cart = Cart.from_api(await self._call("GET", "/cart/json"))
         _LOGGER.debug("Cart has %d lines", cart.item_count)
         return cart
 
@@ -256,7 +250,12 @@ class EbagClient:
                 f"{self._base_url}{path}",
                 params=params,
                 data=data,
-                headers={"Accept": "application/json", "User-Agent": USER_AGENT, **(headers or {})},
+                headers={
+                    "Accept": "application/json",
+                    "User-Agent": USER_AGENT,
+                    **_FETCH_METADATA,
+                    **(headers or {}),
+                },
                 timeout=REQUEST_TIMEOUT,
             ) as response:
                 if response.status >= 400:
@@ -280,7 +279,3 @@ class EbagClient:
 
 def _is_signed_in(profile: Profile) -> bool:
     return profile.is_authenticated and profile.user_id is not None
-
-
-def _has_cart(raw: Any) -> bool:
-    return not isinstance(raw, dict) or raw.get("id") is not None

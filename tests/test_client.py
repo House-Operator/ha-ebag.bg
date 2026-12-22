@@ -240,40 +240,28 @@ async def test_cart_change_signs_in_again_when_the_session_expired(
     assert len(site.posts) == 1
 
 
-async def test_cart_is_read_after_a_page_request_when_the_site_needs_one(
+async def test_requests_carry_the_fetch_metadata_headers(fake_ebag, http_session, clock) -> None:
+    site, url = fake_ebag
+    client = _client(http_session, url, clock)
+
+    await client.async_login()
+
+    sent = site.seen_headers[0]
+    assert sent["Sec-Fetch-Site"] == "same-origin"
+    assert sent["Sec-Fetch-Mode"] == "cors"
+    assert sent["Sec-Fetch-Dest"] == "empty"
+    # The site shows the cart, and accepts changes, only for such sessions.
+    assert (await client.async_get_cart()).item_count == 3
+    await client.async_add_to_cart(999)
+    assert len(site.posts) == 1
+
+
+async def test_a_session_signed_in_without_them_sees_no_cart(
     fake_ebag, http_session, clock
 ) -> None:
     site, url = fake_ebag
-    site.cart_needs_page_view = True
-    client = _client(http_session, url, clock)
-    await client.async_login()
+    site.half_trusted.add("session-kept")
+    site.sessions.add("session-kept")
+    client = _client(http_session, url, clock, session_id="session-kept")
 
-    cart = await client.async_get_cart()
-
-    assert cart.item_count == 3
-    assert site.page_views == {"session-1": ["/"]}
-
-
-async def test_empty_cart_answer_is_accepted_after_both_pages(
-    fake_ebag, http_session, clock
-) -> None:
-    site, url = fake_ebag
-    site.cart_needs_page_view = True
-    site.cart_body = '{"id": null, "currency": null, "items": []}'
-    client = _client(http_session, url, clock)
-    await client.async_login()
-
-    cart = await client.async_get_cart()
-
-    assert cart.item_count == 0
-    assert site.page_views == {"session-1": ["/", "/cart/"]}
-
-
-async def test_no_page_request_when_the_cart_is_found(fake_ebag, http_session, clock) -> None:
-    site, url = fake_ebag
-    client = _client(http_session, url, clock)
-    await client.async_login()
-
-    await client.async_get_cart()
-
-    assert site.page_views == {}
+    assert (await client.async_get_cart()).item_count == 0  # what version 1 saw

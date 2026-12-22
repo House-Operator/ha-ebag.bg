@@ -479,6 +479,7 @@ async def test_product_lookup(
         "available": True,
         "image_url": "https://ebag.bg/products/images/163422/400/webp",
         "image_id": 163422,
+        "price_trend": None,
     }
 
 

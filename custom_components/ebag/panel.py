@@ -25,6 +25,8 @@ from .barcodes import DATA_BARCODES, barcode_problem, normalize_barcode
 from .cart_view import cart_as_list
 from .const import DOMAIN
 from .coordinator import EbagConfigEntry
+from .history import DATA_HISTORY
+from .order_import import is_importing
 
 PANEL_URL_PATH = "ebag-scanner"
 PANEL_ELEMENT = "ebag-scanner"
@@ -178,7 +180,20 @@ def _account_view(hass: HomeAssistant, entry: EbagConfigEntry) -> dict[str, Any]
         # through its image proxy, the panel only shows `entity_picture` of that entity.
         "avatar_entity_id": avatar,
         "total_eur": str(cart.total_eur) if cart.total_eur is not None else None,
-        "items": cart_as_list(cart, hass.data[DATA_BARCODES]),
+        "items": cart_as_list(cart, hass.data[DATA_BARCODES], hass.data.get(DATA_HISTORY)),
+    }
+
+
+def _history_view(hass: HomeAssistant) -> dict[str, Any] | None:
+    """How much price history there is, and whether orders are being read now."""
+    history = hass.data.get(DATA_HISTORY)
+    if history is None:
+        return None
+    return {
+        "orders": history.order_count,
+        "products": history.product_count,
+        "complete": history.complete,
+        "importing": is_importing(hass),
     }
 
 
@@ -219,6 +234,7 @@ def _ws_overview(
             "unavailable": unavailable,
             "mappings": [m.as_dict() for m in store.all()],
             "unknown": [item.as_dict() for item in store.unknown()],
+            "history": _history_view(hass),
         },
     )
 
@@ -281,9 +297,14 @@ async def _ws_product(
     except EbagError as err:
         connection.send_error(msg["id"], "request_failed", f"eBag request failed: {err}")
         return
+    history = hass.data.get(DATA_HISTORY)
+    trend = history.trend(product.product_id, product.price_eur) if history else None
+    if history:
+        history.observe(product.product_id, product.price_eur, only_known=True)
     connection.send_result(
         msg["id"],
         {
+            "price_trend": trend.as_dict() if trend else None,
             "product_id": product.product_id,
             "name": product.name,
             "name_en": product.name_en,

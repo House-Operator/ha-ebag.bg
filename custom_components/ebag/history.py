@@ -1,0 +1,323 @@
+"""The products bought before, and what they cost each time.
+
+Built from the delivered orders (see `order_import`) and from the prices seen in the
+cart since. The current price always comes from eBag; this is only what it is compared
+with, to say whether a product is dearer or cheaper than the last time it was bought.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import date
+from decimal import ROUND_HALF_UP, Decimal
+from typing import Any
+
+from homeassistant.core import HomeAssistant
+from homeassistant.helpers.storage import Store
+from homeassistant.util import dt as dt_util
+from homeassistant.util.hass_dict import HassKey
+
+from .api import OrderDetail, OrderLine
+
+STORAGE_KEY = "ebag.history"
+STORAGE_VERSION = 1
+
+# The most prices kept for one product; the oldest go first.
+MAX_POINTS = 500
+
+SOURCE_ORDER = "order"  # the price paid in a delivered order
+SOURCE_SEEN = "seen"  # the price the cart or the site showed on that day
+
+TREND_HIGHER = "higher"
+TREND_LOWER = "lower"
+TREND_SAME = "same"
+
+CENT = Decimal("0.01")
+
+DATA_HISTORY: HassKey[PriceHistory] = HassKey("ebag_price_history")
+
+
+def _cents(value: Decimal) -> Decimal:
+    return value.quantize(CENT, ROUND_HALF_UP)
+
+
+@dataclass(frozen=True, slots=True)
+class PricePoint:
+    """The price of one unit of a product on a day."""
+
+    day: date
+    unit_price_eur: Decimal
+    source: str
+    regular_unit_price_eur: Decimal | None = None
+
+    def as_dict(self) -> dict[str, str]:
+        """The point as plain data, for storage and responses."""
+        data = {"d": self.day.isoformat(), "p": str(self.unit_price_eur), "s": self.source}
+        if self.regular_unit_price_eur is not None:
+            data["r"] = str(self.regular_unit_price_eur)
+        return data
+
+    @classmethod
+    def from_dict(cls, data: dict[str, str]) -> PricePoint:
+        """Read a stored point."""
+        return cls(
+            day=date.fromisoformat(data["d"]),
+            unit_price_eur=Decimal(data["p"]),
+            source=data["s"],
+            regular_unit_price_eur=Decimal(data["r"]) if "r" in data else None,
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class KnownProduct:
+    """A product that was bought before."""
+
+    product_id: int
+    name: str
+    name_en: str | None
+    image_id: int | None
+    unit_weight_text: str | None
+    orders: int
+    quantity: Decimal
+    first_ordered: date
+    last_ordered: date
+
+    def as_dict(self) -> dict[str, Any]:
+        """The product as plain data, for storage and responses."""
+        return {
+            "product_id": self.product_id,
+            "name": self.name,
+            "name_en": self.name_en,
+            "image_id": self.image_id,
+            "unit_weight_text": self.unit_weight_text,
+            "orders": self.orders,
+            "quantity": str(self.quantity),
+            "first_ordered": self.first_ordered.isoformat(),
+            "last_ordered": self.last_ordered.isoformat(),
+        }
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> KnownProduct:
+        """Read a stored product."""
+        return cls(
+            product_id=data["product_id"],
+            name=data["name"],
+            name_en=data.get("name_en"),
+            image_id=data.get("image_id"),
+            unit_weight_text=data.get("unit_weight_text"),
+            orders=data["orders"],
+            quantity=Decimal(data["quantity"]),
+            first_ordered=date.fromisoformat(data["first_ordered"]),
+            last_ordered=date.fromisoformat(data["last_ordered"]),
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class PriceTrend:
+    """How a current price compares with the price paid the last time."""
+
+    direction: str
+    current_eur: Decimal
+    last_paid_eur: Decimal
+    last_paid_date: date
+    diff_eur: Decimal
+    diff_percent: float
+    lowest_eur: Decimal
+    highest_eur: Decimal
+
+    def as_dict(self) -> dict[str, Any]:
+        """The trend as plain data, for the cart sensor and the panel."""
+        return {
+            "direction": self.direction,
+            "last_paid_eur": str(self.last_paid_eur),
+            "last_paid_date": self.last_paid_date.isoformat(),
+            "diff_eur": str(self.diff_eur),
+            "diff_percent": self.diff_percent,
+            "lowest_eur": str(self.lowest_eur),
+            "highest_eur": str(self.highest_eur),
+        }
+
+
+class PriceHistory:
+    """Persistent record of the delivered orders, their products and prices."""
+
+    def __init__(self, hass: HomeAssistant) -> None:
+        self._store: Store[dict[str, Any]] = Store(hass, STORAGE_VERSION, STORAGE_KEY)
+        self._orders: dict[str, date] = {}  # `OrderSummary.key` -> shipping date
+        self._products: dict[int, KnownProduct] = {}
+        self._points: dict[int, list[PricePoint]] = {}
+        self.complete = False  # every page of the order list was read once
+
+    async def async_load(self) -> None:
+        """Read what was saved."""
+        data = await self._store.async_load() or {}
+        self.complete = bool(data.get("complete"))
+        self._orders = {key: date.fromisoformat(day) for key, day in data.get("orders", {}).items()}
+        self._products = {
+            int(product_id): KnownProduct.from_dict(product)
+            for product_id, product in data.get("products", {}).items()
+        }
+        self._points = {
+            int(product_id): [PricePoint.from_dict(point) for point in points]
+            for product_id, points in data.get("prices", {}).items()
+        }
+
+    # ---- reading ----------------------------------------------------------
+
+    @property
+    def order_count(self) -> int:
+        """How many delivered orders were read."""
+        return len(self._orders)
+
+    @property
+    def product_count(self) -> int:
+        """How many different products were bought."""
+        return len(self._products)
+
+    def has_order(self, key: str | None) -> bool:
+        """Whether an order (by `OrderSummary.key`) was already read."""
+        return key is not None and key in self._orders
+
+    def products(self) -> list[KnownProduct]:
+        """Every product bought before, the most recently bought first."""
+        return sorted(self._products.values(), key=lambda p: p.last_ordered, reverse=True)
+
+    def product(self, product_id: int) -> KnownProduct | None:
+        """A product bought before."""
+        return self._products.get(product_id)
+
+    def points(self, product_id: int) -> list[PricePoint]:
+        """The prices known for a product, oldest first."""
+        return list(self._points.get(product_id, []))
+
+    def last_paid(self, product_id: int) -> PricePoint | None:
+        """The price paid in the most recent order of the product."""
+        paid = [p for p in self._points.get(product_id, []) if p.source == SOURCE_ORDER]
+        return max(paid, key=lambda p: p.day) if paid else None
+
+    def trend(self, product_id: int, current: Decimal | None) -> PriceTrend | None:
+        """Compare a current price with the one paid the last time; None without a history.
+
+        Prices are compared in cents, as the site shows them: a price converted from
+        the lev, or worked out from a weighed line, can differ from today's by a fraction
+        of a cent without having changed.
+        """
+        last = self.last_paid(product_id)
+        if last is None or current is None:
+            return None
+        now, before = _cents(current), _cents(last.unit_price_eur)
+        diff = now - before
+        if diff > 0:
+            direction = TREND_HIGHER
+        elif diff < 0:
+            direction = TREND_LOWER
+        else:
+            direction = TREND_SAME
+        prices = [_cents(p.unit_price_eur) for p in self._points[product_id]]
+        return PriceTrend(
+            direction=direction,
+            current_eur=now,
+            last_paid_eur=before,
+            last_paid_date=last.day,
+            diff_eur=diff,
+            diff_percent=round(float(diff / before * 100), 1) if before else 0.0,
+            lowest_eur=min([*prices, now]),
+            highest_eur=max([*prices, now]),
+        )
+
+    # ---- changing ---------------------------------------------------------
+
+    def record_order(self, key: str, detail: OrderDetail) -> bool:
+        """Add the products and prices of a delivered order; False when it was read before."""
+        if key in self._orders or detail.shipping_date is None:
+            return False
+        day = detail.shipping_date
+        self._orders[key] = day
+        for line in detail.lines:
+            self._remember_product(line, day)
+            self._add_point(
+                line.product_id,
+                PricePoint(
+                    day,
+                    line.unit_price_eur,
+                    SOURCE_ORDER,
+                    line.regular_unit_price_eur if line.was_discounted else None,
+                ),
+            )
+        return True
+
+    def observe(
+        self, product_id: int, unit_price: Decimal | None, *, only_known: bool = False
+    ) -> bool:
+        """Remember a price seen today; only when it differs from the last one known."""
+        if unit_price is None or unit_price <= 0:
+            return False
+        if only_known and product_id not in self._points:
+            return False
+        points = self._points.setdefault(product_id, [])
+        if points and _cents(points[-1].unit_price_eur) == _cents(unit_price):
+            return False
+        today = dt_util.now().date()
+        # A price that changed again within the day replaces the one seen earlier that day.
+        points[:] = [p for p in points if not (p.day == today and p.source == SOURCE_SEEN)]
+        if points and _cents(points[-1].unit_price_eur) == _cents(unit_price):
+            return False
+        self._add_point(product_id, PricePoint(today, unit_price, SOURCE_SEEN))
+        return True
+
+    def _remember_product(self, line: OrderLine, day: date) -> None:
+        known = self._products.get(line.product_id)
+        if known is None:
+            self._products[line.product_id] = KnownProduct(
+                product_id=line.product_id,
+                name=line.name,
+                name_en=line.name_en,
+                image_id=line.image_id,
+                unit_weight_text=line.unit_weight_text,
+                orders=1,
+                quantity=line.quantity,
+                first_ordered=day,
+                last_ordered=day,
+            )
+            return
+        # The newest order names the product; older ones only fill in what is missing.
+        newest = day >= known.last_ordered
+        self._products[line.product_id] = KnownProduct(
+            product_id=line.product_id,
+            name=line.name if newest else known.name,
+            name_en=(line.name_en or known.name_en) if newest else (known.name_en or line.name_en),
+            image_id=(line.image_id or known.image_id)
+            if newest
+            else (known.image_id or line.image_id),
+            unit_weight_text=(
+                (line.unit_weight_text or known.unit_weight_text)
+                if newest
+                else (known.unit_weight_text or line.unit_weight_text)
+            ),
+            orders=known.orders + 1,
+            quantity=known.quantity + line.quantity,
+            first_ordered=min(day, known.first_ordered),
+            last_ordered=max(day, known.last_ordered),
+        )
+
+    def _add_point(self, product_id: int, point: PricePoint) -> None:
+        points = self._points.setdefault(product_id, [])
+        points.append(point)
+        points.sort(key=lambda p: p.day)  # stable: points of one day keep their order
+        del points[: max(0, len(points) - MAX_POINTS)]
+
+    async def async_save(self, *, complete: bool | None = None) -> None:
+        """Write everything to storage."""
+        if complete is not None:
+            self.complete = complete
+        await self._store.async_save(
+            {
+                "complete": self.complete,
+                "orders": {key: day.isoformat() for key, day in self._orders.items()},
+                "products": {str(pid): p.as_dict() for pid, p in self._products.items()},
+                "prices": {
+                    str(pid): [point.as_dict() for point in points]
+                    for pid, points in self._points.items()
+                },
+            }
+        )

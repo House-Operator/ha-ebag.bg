@@ -10,7 +10,16 @@ from .exceptions import (
     EbagParseError,
     InvalidOtpSecretError,
 )
-from .models import Cart, CartItem, OrderSummary, Product, Profile
+from .models import (
+    Cart,
+    CartItem,
+    OrderDetail,
+    OrderLine,
+    OrderPage,
+    OrderSummary,
+    Product,
+    Profile,
+)
 from .totp import generate_totp, normalize_secret
 
 __all__ = [
@@ -26,6 +35,9 @@ __all__ = [
     "EbagNotFoundError",
     "EbagParseError",
     "InvalidOtpSecretError",
+    "OrderDetail",
+    "OrderLine",
+    "OrderPage",
     "OrderSummary",
     "Product",
     "Profile",

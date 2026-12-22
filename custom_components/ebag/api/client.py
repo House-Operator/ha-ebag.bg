@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
@@ -19,7 +20,7 @@ from .exceptions import (
     EbagNotFoundError,
     EbagParseError,
 )
-from .models import Cart, OrderSummary, Product, Profile
+from .models import Cart, OrderDetail, OrderPage, OrderSummary, Product, Profile
 from .totp import generate_totp
 
 _LOGGER = logging.getLogger(__name__)
@@ -159,6 +160,33 @@ class EbagClient:
         if not isinstance(results, list):
             raise EbagParseError("Missing 'results' in the orders response")
         return [OrderSummary.from_api(order) for order in results]
+
+    async def async_get_order_page(self, page: int) -> OrderPage:
+        """Return one page of the order list, newest orders first, and how many pages exist."""
+        raw = await self._call(
+            "GET",
+            "/orders/list/json",
+            params={"page": str(page), "exclude_additional_order": "true"},
+        )
+        results = raw.get("results") if isinstance(raw, dict) else None
+        if not isinstance(results, list):
+            raise EbagParseError("Missing 'results' in the orders response")
+        count = raw.get("count")
+        pages = (
+            math.ceil(count / len(results))
+            if isinstance(count, int) and not isinstance(count, bool) and results
+            else page
+        )
+        return OrderPage(
+            orders=[OrderSummary.from_api(order) for order in results],
+            page=page,
+            pages=max(pages, page),
+        )
+
+    async def async_get_order_detail(self, order: OrderSummary) -> OrderDetail:
+        """Return the products and prices of one order."""
+        raw = await self._call("GET", f"/orders/{order.order_id}/details/json")
+        return OrderDetail.from_api(raw, order.shipping_date)
 
     async def async_get_cart(self) -> Cart:
         """Return the current cart."""

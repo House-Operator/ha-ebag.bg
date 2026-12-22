@@ -282,3 +282,23 @@ async def test_get_product_missing(fake_ebag, http_session, clock) -> None:
 
     with pytest.raises(EbagNotFoundError):
         await _client(http_session, url, clock).async_get_product(1)
+
+
+async def test_reads_a_page_of_orders_and_the_products_of_an_order(
+    fake_ebag, http_session, clock
+) -> None:
+    site, url = fake_ebag
+    client = _client(http_session, url, clock)
+    await client.async_login()
+
+    page = await client.async_get_order_page(1)
+
+    assert (page.page, page.pages, len(page.orders)) == (1, 1, 3)
+    assert all(order.is_finished for order in page.orders)
+
+    detail = await client.async_get_order_detail(page.orders[0])
+
+    assert len(detail.lines) == 4
+    assert detail.lines_total_eur == detail.final_amount_eur
+    assert site.detail_requests == [page.orders[0].order_id]
+    assert (await client.async_get_order_page(2)).orders == []

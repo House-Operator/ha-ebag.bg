@@ -12,9 +12,11 @@ from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers import device_registry as dr
 from homeassistant.loader import async_get_integration
 
-from .barcodes import DATA_BARCODES
+from .api import EbagError, EbagNotFoundError
+from .barcodes import DATA_BARCODES, normalize_barcode
 from .cart_view import cart_as_list
 from .const import DOMAIN
+from .coordinator import EbagConfigEntry
 
 PANEL_URL_PATH = "ebag-scanner"
 PANEL_ELEMENT = "ebag-scanner"
@@ -22,6 +24,9 @@ STATIC_URL = "/ebag_static"
 FRONTEND_DIR = Path(__file__).parent / "frontend"
 
 WS_OVERVIEW = "ebag/overview"
+WS_REFRESH = "ebag/refresh"
+WS_PRODUCT = "ebag/product"
+WS_LOOKUP_BARCODE = "ebag/lookup_barcode"
 
 
 async def async_setup_frontend(hass: HomeAssistant) -> None:
@@ -29,7 +34,8 @@ async def async_setup_frontend(hass: HomeAssistant) -> None:
     await hass.http.async_register_static_paths(
         [StaticPathConfig(STATIC_URL, str(FRONTEND_DIR), cache_headers=False)]
     )
-    websocket_api.async_register_command(hass, _ws_overview)
+    for command in (_ws_overview, _ws_refresh, _ws_product, _ws_lookup_barcode):
+        websocket_api.async_register_command(hass, command)
 
 
 async def async_register_panel(hass: HomeAssistant) -> None:
@@ -42,7 +48,7 @@ async def async_register_panel(hass: HomeAssistant) -> None:
         webcomponent_name=PANEL_ELEMENT,
         frontend_url_path=PANEL_URL_PATH,
         module_url=f"{STATIC_URL}/ebag-scanner.js?v={version}",
-        sidebar_title="eBag scanner",
+        sidebar_title="eBag cart",
         sidebar_icon="mdi:barcode-scan",
         require_admin=False,
         embed_iframe=False,
@@ -56,29 +62,109 @@ def async_remove_panel(hass: HomeAssistant) -> None:
         frontend.async_remove_panel(hass, PANEL_URL_PATH)
 
 
+def _account_view(hass: HomeAssistant, entry: EbagConfigEntry) -> dict[str, Any]:
+    """One loaded account with its cart, as the panel shows it."""
+    device = dr.async_get(hass).async_get_device(identifiers={(DOMAIN, entry.entry_id)})
+    cart = entry.runtime_data.data.cart
+    return {
+        "entry_id": entry.entry_id,
+        "title": entry.title,
+        "device_id": device.id if device else None,
+        "total_eur": str(cart.total_eur) if cart.total_eur is not None else None,
+        "items": cart_as_list(cart, hass.data[DATA_BARCODES]),
+    }
+
+
+def _loaded_entry(hass: HomeAssistant, entry_id: str) -> EbagConfigEntry | None:
+    entry = hass.config_entries.async_get_entry(entry_id)
+    if entry is None or entry.domain != DOMAIN or not hasattr(entry, "runtime_data"):
+        return None
+    return entry
+
+
 @websocket_api.websocket_command({vol.Required("type"): WS_OVERVIEW})
 @callback
 def _ws_overview(
     hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
 ) -> None:
     """Send the loaded accounts with their carts, and all barcode mappings."""
-    barcodes = hass.data[DATA_BARCODES]
-    devices = dr.async_get(hass)
-    accounts = []
-    for entry in hass.config_entries.async_entries(DOMAIN):
-        if not hasattr(entry, "runtime_data"):
-            continue
-        device = devices.async_get_device(identifiers={(DOMAIN, entry.entry_id)})
-        cart = entry.runtime_data.data.cart
-        accounts.append(
-            {
-                "entry_id": entry.entry_id,
-                "title": entry.title,
-                "device_id": device.id if device else None,
-                "total_eur": str(cart.total_eur) if cart.total_eur is not None else None,
-                "items": cart_as_list(cart, barcodes),
-            }
+    accounts = [
+        _account_view(hass, entry)
+        for entry in hass.config_entries.async_entries(DOMAIN)
+        if hasattr(entry, "runtime_data")
+    ]
+    mappings = [m.as_dict() for m in hass.data[DATA_BARCODES].all()]
+    connection.send_result(msg["id"], {"accounts": accounts, "mappings": mappings})
+
+
+@websocket_api.websocket_command({vol.Required("type"): WS_REFRESH, vol.Required("entry_id"): str})
+@websocket_api.async_response
+async def _ws_refresh(
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
+) -> None:
+    """Fetch the account's data from eBag now and send the account back."""
+    entry = _loaded_entry(hass, msg["entry_id"])
+    if entry is None:
+        connection.send_error(msg["id"], websocket_api.ERR_NOT_FOUND, "No such eBag account")
+        return
+    coordinator = entry.runtime_data
+    await coordinator.async_refresh()
+    if not coordinator.last_update_success:
+        connection.send_error(msg["id"], "refresh_failed", "Could not fetch the cart from eBag")
+        return
+    connection.send_result(msg["id"], _account_view(hass, entry))
+
+
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): WS_PRODUCT,
+        vol.Required("entry_id"): str,
+        vol.Required("product_id"): int,
+    }
+)
+@websocket_api.async_response
+async def _ws_product(
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
+) -> None:
+    """Look a product up on the site."""
+    entry = _loaded_entry(hass, msg["entry_id"])
+    if entry is None:
+        connection.send_error(msg["id"], websocket_api.ERR_NOT_FOUND, "No such eBag account")
+        return
+    try:
+        product = await entry.runtime_data.client.async_get_product(msg["product_id"])
+    except EbagNotFoundError:
+        connection.send_error(
+            msg["id"], websocket_api.ERR_NOT_FOUND, f"eBag has no product {msg['product_id']}"
         )
+        return
+    except EbagError as err:
+        connection.send_error(msg["id"], "request_failed", f"eBag request failed: {err}")
+        return
     connection.send_result(
-        msg["id"], {"accounts": accounts, "mappings": [m.as_dict() for m in barcodes.all()]}
+        msg["id"],
+        {
+            "product_id": product.product_id,
+            "name": product.name,
+            "name_en": product.name_en,
+            "unit_weight_text": product.unit_weight_text,
+            "price_eur": str(product.price_eur) if product.price_eur is not None else None,
+            "available": product.available,
+            "image_url": product.image_url,
+        },
+    )
+
+
+@websocket_api.websocket_command(
+    {vol.Required("type"): WS_LOOKUP_BARCODE, vol.Required("barcode"): str}
+)
+@callback
+def _ws_lookup_barcode(
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
+) -> None:
+    """Say which product a scanned code is mapped to, without changing the cart."""
+    barcode = normalize_barcode(msg["barcode"])
+    mapping = hass.data[DATA_BARCODES].get(barcode) if barcode else None
+    connection.send_result(
+        msg["id"], {"barcode": barcode, "mapping": mapping.as_dict() if mapping else None}
     )

@@ -54,7 +54,7 @@
       },
       "add_barcode": {
         "title": "Map a barcode",
-        "description": "Pick a product from the cart, or type its eBag product ID (for example 414458). You can also scan barcodes with the eBag scanner panel in the sidebar.",
+        "description": "Pick a product from the cart, or type its eBag product ID (for example 414458). You can also scan barcodes with the eBag cart panel in the sidebar.",
         "data": {
           "barcode": "Barcode",
           "product": "Product"

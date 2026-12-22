@@ -16,6 +16,8 @@ const DARK_LEVEL = 55; // average brightness (0-255) below which the picture is 
 const QUANTITY_DELAY_MS = 700; // wait for more taps on + and − before sending
 const SWIPE_MIN_PX = 90;
 const SWIPE_START_PX = 8; // how far a finger moves before it is a swipe or a scroll
+const IMAGE_LINK_SECONDS = 3600; // how long a signed picture link works
+const IMAGE_RETRY_MS = 30000; // wait this long before asking for a picture that failed again
 const RECHECK_MS = 15000; // how often to look again while an account is not available
 // Barcodes are read best when each bar is a few pixels wide: small regions are enlarged
 // to about TARGET_WIDTH pixels (at most 3x), very large ones reduced to MAX_WIDTH.
@@ -98,6 +100,9 @@ const STYLE = `
   .tabs { display: flex; gap: 8px; margin: 0 0 12px; }
   .tabs button { flex: 1; font-weight: 500; }
   .tabs button.active { background: var(--primary-color); color: var(--text-primary-color, #fff); border: 0; }
+  .nopic { width: 100%; height: 100%; display: flex; align-items: center; justify-content: center;
+    color: var(--error-color, #b00020); font-weight: 700; }
+  .avatar { width: 40px; height: 40px; border-radius: 50%; object-fit: cover; flex: none; }
   .item .code { font-family: monospace; }
   input.qty { flex: 0 1 80px; min-width: 60px; text-align: center; }
   button:disabled, input:disabled, select:disabled { opacity: .5; }
@@ -278,7 +283,8 @@ class EbagScanner extends HTMLElement {
     this._focusManual = false;
     this._pausedUntil = 0; // no code is accepted before this time (ms since the epoch)
     this._audio = null;
-    this._images = new Map(); // image id -> blob URL | Promise | null (no picture)
+    this._images = new Map(); // image id -> Promise | {url, at} | {error, at}
+    this._imageError = null; // why the last picture failed, shown under the cart
     this._pendingQty = new Map(); // product id -> {quantity, item, timer}
     this._pendingMap = null; // {product_id, name}: the next scan maps to this product
     this._unknown = null; // barcode waiting for a product
@@ -309,9 +315,6 @@ class EbagScanner extends HTMLElement {
     this._stopCamera();
     this._closeNative();
     for (const id of [...this._pendingQty.keys()]) this._flushQuantity(id, true);
-    for (const url of this._images.values()) {
-      if (typeof url === "string") URL.revokeObjectURL(url);
-    }
     this._images.clear();
   }
 
@@ -472,19 +475,36 @@ class EbagScanner extends HTMLElement {
 
   // ---- pictures ---------------------------------------------------------
 
-  /* Pictures come through Home Assistant (with the user's token), so they load whatever
-   * proxy or content security policy is in front of it. */
-  async _fetchImage(imageId) {
+  /* Pictures come through Home Assistant, from a link it signs for this page, so the request
+   * needs no token handling here. The link is the image's address itself (no blob: address,
+   * which a content security policy in front of Home Assistant can block). */
+  async _signImage(imageId) {
     try {
-      const auth = this._hass.auth;
-      if (auth.expired) await auth.refreshAccessToken();
-      const token = auth.data?.access_token ?? auth.accessToken;
-      const response = await fetch(`/api/ebag/image/${imageId}`, {
-        headers: { Authorization: `Bearer ${token}` },
+      const signed = await this._ws("auth/sign_path", {
+        path: `/api/ebag/image/${imageId}`,
+        expires: IMAGE_LINK_SECONDS,
       });
-      return response.ok ? URL.createObjectURL(await response.blob()) : null;
-    } catch (_) {
-      return null;
+      return { url: signed.path, at: Date.now() };
+    } catch (err) {
+      return { error: String(err?.message || err), at: Date.now() };
+    }
+  }
+
+  /* Asks the address that did not display why, to put the reason in the cart. */
+  async _probeImage(imageId, url) {
+    let reason = "the browser could not show it";
+    try {
+      const response = await fetch(url);
+      reason = response.ok
+        ? `the browser could not show it (${response.headers.get("content-type") || "no type"})`
+        : `HTTP ${response.status}`;
+    } catch (err) {
+      reason = String(err?.message || err);
+    }
+    this._images.set(imageId, { error: reason, at: Date.now() });
+    if (!this._imageError) {
+      this._imageError = reason;
+      this._render();
     }
   }
 
@@ -493,19 +513,33 @@ class EbagScanner extends HTMLElement {
   _thumb(imageId) {
     const box = this._el("div", { class: "thumb" });
     if (!imageId) return box;
-    const show = (url) => {
-      if (url) box.replaceChildren(this._el("img", { src: url, alt: "" }));
+    const show = (entry) => {
+      if (entry.url) {
+        const img = this._el("img", { src: entry.url, alt: "" });
+        img.addEventListener("error", () => this._probeImage(imageId, entry.url));
+        img.addEventListener("load", () => {
+          this._imageError = null;
+        });
+        box.replaceChildren(img);
+      } else if (entry.error) {
+        box.replaceChildren(this._el("div", { class: "nopic", textContent: "!", title: entry.error }));
+        if (!this._imageError) this._imageError = entry.error;
+      }
     };
     let cached = this._images.get(imageId);
+    // A link expires, and a failure is tried again after a while, not on every redraw.
+    const age = cached && !(cached instanceof Promise) ? Date.now() - cached.at : 0;
+    if (cached?.url && age > IMAGE_LINK_SECONDS * 800) cached = undefined;
+    if (cached?.error && age > IMAGE_RETRY_MS) cached = undefined;
     if (cached === undefined) {
-      cached = this._fetchImage(imageId).then((url) => {
-        this._images.set(imageId, url);
-        return url;
+      cached = this._signImage(imageId).then((entry) => {
+        this._images.set(imageId, entry);
+        return entry;
       });
       this._images.set(imageId, cached);
     }
-    if (typeof cached === "string") show(cached);
-    else if (cached instanceof Promise) cached.then(show);
+    if (cached instanceof Promise) cached.then(show);
+    else show(cached);
     return box;
   }
 
@@ -1072,6 +1106,9 @@ class EbagScanner extends HTMLElement {
     }
     root.append(this._headerCard(), ...unavailable, this._tabs());
     if (this._status) root.append(this._statusBar());
+    if (this._imageError) {
+      root.append(this._el("div", { class: "hint", textContent: `Some pictures could not be loaded (${this._imageError}).` }));
+    }
     if (this._view === "barcodes") {
       root.append(
         this._scanCard(keepVideo),
@@ -1173,9 +1210,16 @@ class EbagScanner extends HTMLElement {
       );
     }
     const { lines, items, total } = this._summary(this._account);
+    const avatar = this._avatarUrl();
     const synced = this._syncedAt ? `Updated ${this._syncedAt.toLocaleTimeString()}` : "";
     card.append(
-      this._el("div", { class: "row" }, this._el("label", { textContent: "eBag account" }), select),
+      this._el(
+        "div",
+        { class: "row" },
+        ...(avatar ? [this._el("img", { class: "avatar", src: avatar, alt: "" })] : []),
+        this._el("label", { textContent: "eBag account" }),
+        select
+      ),
       this._el("div", { class: "summary", textContent: `${formatQuantity(items)} items · ${lines} lines` }),
       this._el("div", { class: "summary", textContent: `Total ${total} EUR` }),
       this._el("div", { class: "hint", textContent: "Delivery is not included in the total." }),
@@ -1187,6 +1231,13 @@ class EbagScanner extends HTMLElement {
       )
     );
     return card;
+  }
+
+  /* The account's profile picture: Home Assistant keeps it in an image entity and hands
+   * out a short-lived link to it, which the page reads from the entity. */
+  _avatarUrl() {
+    const id = this._account?.avatar_entity_id;
+    return (id && this._hass?.states?.[id]?.attributes?.entity_picture) || null;
   }
 
   _addSheet() {

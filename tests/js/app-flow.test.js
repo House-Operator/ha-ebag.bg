@@ -56,7 +56,7 @@ async function mount(answers = {}) {
   document.body.append(app);
   app.hass = { auth: { external: null }, states: {}, callWS };
   await later(20);
-  await app._showView("scanner");
+  await app._showView("cart");
   const adds = () => calls.filter((c) => c.type === "call_service" && c.service === "add_to_cart");
   const count = (type) => calls.filter((c) => c.type === type).length;
   return { app, calls, adds, count };
@@ -192,13 +192,13 @@ test("an answer that arrives after cancelling opens nothing", async () => {
   assert.equal(adds().length, 0);
 });
 
-test("leaving the scanner page drops a product that was waiting", async () => {
+test("leaving the cart page drops a product that was waiting", async () => {
   const { app, adds } = await mount();
   await scan(app);
   assert.ok(app._add);
-  await app._showView("cart");
+  await app._showView("overview");
   assert.equal(app._add, null);
-  await app._showView("scanner");
+  await app._showView("cart");
   assert.equal(app._add, null);
   assert.equal(adds().length, 0);
 });
@@ -867,4 +867,94 @@ test("a product found by a search also opens its price history from its picture"
   const thumb = app.shadowRoot.querySelector(".find .thumb.has-prices");
   assert.ok(thumb);
   assert.match(thumb.getAttribute("aria-label"), /Price history of Банани/);
+});
+
+// ---- one place to find, scan and add --------------------------------------------------------
+
+const GONE = { ...FOUND, product_id: 589421, name: "Стар продукт", gone: true, available: false, price_eur: null };
+
+test("there is no Scanner section: scanning is on the Cart page", async () => {
+  const { app } = await mount();
+  const tabs = [...app.shadowRoot.querySelectorAll("nav button")].map((b) => b.textContent);
+  assert.ok(!tabs.some((t) => /Scanner/.test(t)), tabs.join(", "));
+  assert.equal(app._view, "cart");
+  assert.match(text(app), /Scan a barcode/);
+  assert.ok([...app.shadowRoot.querySelectorAll("button")].some((b) => /camera|Scan with the app/.test(b.textContent)));
+});
+
+test("a product number finds the product and its Add button opens the confirmation", async () => {
+  const { app, adds, calls } = await mount(
+    searching({
+      "ebag/search_products": (m) => ({
+        query: m.query, items: [{ ...BOUGHT, product_id: 414458, name: "Солети" }], bought: 0, live: Boolean(m.live), live_error: null,
+      }),
+    })
+  );
+  await typeInto(app, "ebag-cart-search", "414458");
+  assert.match(app.shadowRoot.querySelector(".find").textContent, /414458/);
+  buttonNamed(app, "Add").click();
+  await later(30);
+  assert.equal(app._flow.state, "awaiting_confirmation");
+  assert.equal(adds().length, 0);
+  assert.equal(calls.filter((c) => c.type === "ebag/product")[0].product_id, 414458);
+});
+
+test("a product that is no longer on eBag cannot be added, and says why", async () => {
+  const { app, calls, adds } = await mount(
+    searching({
+      "ebag/search_products": (m) => ({ query: m.query, items: [GONE], bought: 1, live: Boolean(m.live), live_error: null }),
+    })
+  );
+  await typeInto(app, "ebag-cart-search", "589421");
+  const find = app.shadowRoot.querySelector(".find");
+  assert.match(find.textContent, /No longer on eBag\. It cannot be added/);
+  const button = [...find.querySelectorAll("button")].find((b) => b.textContent === "Not on eBag");
+  assert.ok(button?.disabled);
+  button.click();
+  await later(20);
+  assert.equal(calls.filter((c) => c.type === "ebag/product").length, 0);
+  assert.equal(adds().length, 0);
+});
+
+test("a scan or a look-up of a product that is gone fails with the reason and adds nothing", async () => {
+  const { app, adds } = await mount({
+    "ebag/product": () => Promise.reject(new Error("Product 414458 is no longer on eBag, so it cannot be added.")),
+  });
+  await scan(app);
+  assert.equal(app._flow.state, "failed");
+  assert.match(text(app), /no longer on eBag/);
+  assert.equal(adds().length, 0);
+});
+
+const CATALOG_PAGE = (items) => ({ items, total: items.length, offset: 0, all_total: items.length, unmapped_total: items.length, details_done: items.length });
+const CATALOG_ITEM = (id, name, extra = {}) => ({
+  product_id: id, name, name_en: null, image_id: null, unit_weight_text: null, orders: 2, quantity: "2", first_ordered: "2026-01-01",
+  last_ordered: "2026-02-01", description: null, category_id: null, details_done: true, gone: false, barcodes: [], recent_prices: [], price_points: 0, ...extra,
+});
+
+test("every product of the local database can be added to the cart, through the confirmation", async () => {
+  const { app, adds } = await mount({
+    "ebag/known_products": CATALOG_PAGE([CATALOG_ITEM(414458, "Солети")]),
+  });
+  await app._showView("barcodes");
+  await later(30);
+  buttonNamed(app, "Add to cart").click();
+  await later(40);
+  assert.equal(app._view, "cart", "the confirmation is on the Cart page");
+  assert.equal(app._flow.state, "awaiting_confirmation");
+  assert.equal(adds().length, 0);
+});
+
+test("a product of the local database that eBag no longer has is blocked and says so", async () => {
+  const { app, calls } = await mount({
+    "ebag/known_products": CATALOG_PAGE([CATALOG_ITEM(589421, "Стар продукт", { gone: true })]),
+  });
+  await app._showView("barcodes");
+  await later(30);
+  assert.match(app.shadowRoot.querySelector(".catalog-list").textContent, /No longer on eBag/);
+  const button = buttonNamed(app, "Not on eBag");
+  assert.ok(button.disabled);
+  button.click();
+  await later(20);
+  assert.equal(calls.filter((c) => c.type === "ebag/product").length, 0);
 });

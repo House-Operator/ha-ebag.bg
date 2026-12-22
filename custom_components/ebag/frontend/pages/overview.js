@@ -94,7 +94,7 @@ export function overviewPage(app) {
   );
   const shortcuts = el("div", { class: "row" },
     app._button("Open the cart", () => app._showView("cart"), "primary", true),
-    app._button("Scan a product", () => app._showView("scanner"), "", true)
+    app._button("Scan a product", () => app._showView("cart"), "", true)
   );
   return [accountCard(app, account), attentionCard(app, account), stats, shortcuts, orderCard(account), recentCodes(app)];
 }

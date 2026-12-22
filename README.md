@@ -100,18 +100,23 @@ browser:
   An unknown barcode asks which product it is: pick a line of the cart, or type a product
   ID (for example `414458`); after mapping it, the same sheet opens. *Map later* leaves it
   for the *Barcodes* page.
-- **Nothing is added without your confirmation.** The Scanner page shows where it is
+- **Nothing is added without your confirmation.** The Cart page shows where it is
   (looking up, waiting for your confirmation, adding, added, failed, cancelled). A scan or
   a product ID only shows the product; the cart changes when you press *Add to cart*. A
   failed add is shown with *Try again*, which asks you to confirm again; it is never retried
   by itself. Cancelling, leaving the page and switching account drop whatever was waiting.
   The rules and states are in [docs/scan-flow.md](docs/scan-flow.md).
-- **Add by product ID:** type an ID, check the product, choose the quantity.
-- **Four pages**, chosen in the bar at the top (a column on the left on wide screens):
+- **Add by product number or name:** type it in the Cart page's search box (see *Find a product
+  to add*); the product is looked up and you choose the quantity.
+- **No longer on eBag:** a product whose page eBag no longer has is marked so (when its page
+  is read, when you look it up, or when you search its number). It is shown as *No longer on
+  eBag* and its *Add* button is disabled, in the search results and in the list of products from
+  your orders. If eBag has it again, a later search clears the mark.
+- **Three pages**, chosen in the bar at the top (a column on the left on wide screens):
   *Overview* (whether eBag answered at the last check and when the data is from, what
   needs attention such as unavailable products and unmapped codes, cart value, delivery
   subscription, price history and barcode counts, the latest order, shortcuts),
-  *Cart* (the cart lines), *Scanner* (scan, add by product ID) and *Barcodes*. The Barcodes
+  *Cart* (the cart lines, the search for products to add and the scanner) and *Barcodes*. The Barcodes
   page has its own scanner that only fills in a form and never touches the cart, a *Map a
   barcode* form (barcode plus product ID or a cart line), the codes *waiting to be mapped*
   (every scanned code without a mapping is remembered, also those scanned through

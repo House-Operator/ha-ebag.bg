@@ -33,6 +33,9 @@ function productRow(app, item) {
     el("div", { class: "name", textContent: item.name }),
     el("div", { class: "meta", textContent: productMeta(item) })
   );
+  if (item.gone) {
+    info.append(el("div", { class: "unavailable", textContent: "No longer on eBag. It cannot be added to the cart." }));
+  }
   if (item.barcodes.length) {
     info.append(el("div", { class: "meta", textContent: `Barcode ${item.barcodes.join(", ")}` }));
   }
@@ -47,6 +50,9 @@ function productRow(app, item) {
     el("div", { class: "row" },
       draft,
       app._button("Map", map),
+      Object.assign(app._button(item.gone ? "Not on eBag" : "Add to cart", () => app._addProduct(item.product_id), "", true), {
+        disabled: Boolean(item.gone),
+      }),
       app._button("Scan code", () => app._scanFor({ product_id: item.product_id, name: item.name }, "barcodes"))
     )
   );

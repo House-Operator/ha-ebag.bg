@@ -59,7 +59,7 @@ export function scanCard(app, keepVideo) {
   const card = el("div", { class: "card" }, el("h2", {
     textContent: app._view === "barcodes" ? "Scan a barcode to map it" : "Scan a barcode",
   }));
-  if (app._view === "scanner" && !app._pendingMap) card.append(flowState(app));
+  if (app._view === "cart" && !app._pendingMap) card.append(flowState(app));
   const native = app._native;
 
   if (app._stream) {
@@ -169,7 +169,7 @@ export function scanCard(app, keepVideo) {
   input.addEventListener("keydown", (ev) => ev.key === "Enter" && submit());
   card.append(el("div", { class: "row" }, input, app._button("Use", submit)));
 
-  if (app._unknown && app._view === "scanner") card.append(unknownChooser(app));
+  if (app._unknown && app._view === "cart") card.append(unknownChooser(app));
   return card;
 }
 
@@ -241,33 +241,6 @@ export function failedCard(app) {
       app._button("Dismiss", () => app._cancelFlow(), "", true)
     )
   );
-}
-
-export function productCard(app) {
-  const input = el("input", {
-    placeholder: "Product ID, e.g. 414458",
-    inputMode: "numeric",
-    value: app._productDraft,
-    oninput: (ev) => {
-      app._productDraft = ev.target.value;
-    },
-  });
-  const lookup = () => {
-    const id = app._productDraft.trim();
-    if (!/^\d+$/.test(id)) return app._setStatus("A product ID is a number.", "error");
-    app._productDraft = "";
-    return app._lookupProduct(id);
-  };
-  input.addEventListener("keydown", (ev) => ev.key === "Enter" && lookup());
-  return el("div", { class: "card" },
-    el("h2", { textContent: "Add a product by ID" }),
-    el("div", { class: "row" }, input, app._button("Find", lookup))
-  );
-}
-
-/* The page: the confirmation sheet when a product is waiting, the scanner, add by ID. */
-export function scannerPage(app, keepVideo) {
-  return [...confirmationParts(app), scanCard(app, keepVideo), productCard(app)];
 }
 
 /* What the person has to decide about the product being added: its "how many?" sheet or the

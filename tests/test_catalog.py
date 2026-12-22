@@ -339,3 +339,64 @@ async def test_the_listing_refuses_a_page_size_that_is_too_big(
     reply = await ws.receive_json()
 
     assert reply["success"] is False
+
+
+# ---- products that eBag no longer has ---------------------------------------------------------
+
+
+async def test_a_product_page_that_is_gone_marks_the_product_gone(hass: HomeAssistant) -> None:
+    history = _history_with_orders(hass)
+    ids = history.pending_details()
+    gone_id = ids[0]
+    site = {pid: _product(pid) for pid in ids}
+    site[gone_id] = EbagNotFoundError("gone")
+
+    await async_import_details(hass, _site(site), history, pause=0)
+
+    assert history.product(gone_id).gone is True  # type: ignore[union-attr]
+    assert all(not history.product(pid).gone for pid in ids if pid != gone_id)  # type: ignore[union-attr]
+
+
+async def test_gone_survives_a_restart(hass: HomeAssistant) -> None:
+    history = _history_with_orders(hass)
+    history.set_details(4618, None, None, gone=True)
+    await history.async_save()
+    reloaded = PriceHistory(hass)
+    await reloaded.async_load()
+
+    assert reloaded.product(4618).gone is True  # type: ignore[union-attr]
+
+
+async def test_products_done_before_gone_was_kept_are_read_again_when_they_have_no_category(
+    hass: HomeAssistant,
+) -> None:
+    history = _history_with_orders(hass)
+    history.set_details(4618, "About it", 9)
+    history.set_details(7, None, None, gone=True)
+    await history.async_save()
+    stored = await history._store.async_load()
+    for product in stored["products"].values():
+        product.pop("gone", None)  # as saved before the flag existed
+    await history._store.async_save(stored)
+    reloaded = PriceHistory(hass)
+    await reloaded.async_load()
+
+    pending = reloaded.pending_details()
+
+    assert 7 in pending  # no category: it may have been a missing page, so it is asked again
+    assert 4618 not in pending  # it has a category: its page was read
+
+
+async def test_the_listing_says_which_products_are_gone(
+    hass: HomeAssistant, client: MagicMock, hass_ws_client: WebSocketGenerator
+) -> None:
+    await _setup(hass, make_entry())
+    history = hass.data[DATA_HISTORY]
+    history.record_order("a", _detail(date(2026, 11, 1)))
+    history.set_gone(4618, True)
+
+    result = await _listing(hass, hass_ws_client, filter="all")
+
+    flags = {item["product_id"]: item["gone"] for item in result["items"]}
+    assert flags[4618] is True
+    assert flags[7] is False

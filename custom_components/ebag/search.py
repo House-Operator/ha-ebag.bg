@@ -16,6 +16,7 @@ import aiohttp
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
+from .api import EbagClient, EbagError, EbagNotFoundError
 from .barcodes import BarcodeStore
 from .catalog import known_products_page
 from .history import PriceHistory
@@ -74,6 +75,7 @@ def live_hit(raw: Any) -> dict[str, Any] | None:
         "unit_weight_text": _text(raw.get("unit_weight_text_value_bg")),
         "price_eur": price,
         "available": raw.get("is_available") is True,
+        "gone": False,
     }
 
 
@@ -116,6 +118,42 @@ async def async_live_search(hass: HomeAssistant, query: str, limit: int) -> list
     return found[:limit]
 
 
+async def async_lookup_id(
+    client: EbagClient, history: PriceHistory, product_id: int
+) -> dict[str, Any]:
+    """The product with this number, asked of eBag: found, or marked as gone.
+
+    Raises:
+        SearchError: if eBag could not be asked.
+    """
+    try:
+        product = await client.async_get_product(product_id)
+    except EbagNotFoundError:
+        known = history.product(product_id)
+        return {
+            "product_id": product_id,
+            "name": known.name if known else f"Product {product_id}",
+            "name_en": known.name_en if known else None,
+            "image_id": known.image_id if known else None,
+            "unit_weight_text": known.unit_weight_text if known else None,
+            "price_eur": None,
+            "available": False,
+            "gone": True,
+        }
+    except EbagError as err:
+        raise SearchError(f"eBag could not be asked about product {product_id}: {err}") from err
+    return {
+        "product_id": product.product_id,
+        "name": product.name,
+        "name_en": product.name_en,
+        "image_id": product.image_id,
+        "unit_weight_text": product.unit_weight_text,
+        "price_eur": _price(str(product.price_eur)) if product.price_eur is not None else None,
+        "available": product.available,
+        "gone": False,
+    }
+
+
 def local_search(
     history: PriceHistory, store: BarcodeStore, query: str, limit: int
 ) -> list[dict[str, Any]]:
@@ -133,6 +171,7 @@ def local_search(
             "barcodes": item["barcodes"],
             "orders": item["orders"],
             "bought_before": True,
+            "gone": item["gone"],
         }
         for item in page["items"]
     ]
@@ -154,5 +193,6 @@ def merge_results(
             continue
         existing["price_eur"] = hit["price_eur"] or existing["price_eur"]
         existing["available"] = hit["available"]
+        existing["gone"] = hit["gone"]
         existing["image_id"] = existing["image_id"] or hit["image_id"]
     return list(merged.values())[:limit]

@@ -27,7 +27,13 @@ from .coordinator import EbagConfigEntry, EbagData, EbagDataUpdateCoordinator
 from .history import DATA_HISTORY
 from .images import ImageError, images_for
 from .order_import import is_importing
-from .search import SearchError, async_live_search, local_search, merge_results
+from .search import (
+    SearchError,
+    async_live_search,
+    async_lookup_id,
+    local_search,
+    merge_results,
+)
 from .services import async_edit_barcode, async_map_barcode
 
 PANEL_URL_PATH = "ebag-scanner"
@@ -254,6 +260,14 @@ def _history_view(hass: HomeAssistant) -> dict[str, Any] | None:
     }
 
 
+def _any_client(hass: HomeAssistant) -> Any:
+    """The client of any loaded account, for the pages every visitor of the site can read."""
+    for entry in hass.config_entries.async_entries(DOMAIN):
+        if hasattr(entry, "runtime_data"):
+            return entry.runtime_data.client
+    return None
+
+
 def _loaded_entry(hass: HomeAssistant, entry_id: str) -> EbagConfigEntry | None:
     entry = hass.config_entries.async_get_entry(entry_id)
     if entry is None or entry.domain != DOMAIN or not hasattr(entry, "runtime_data"):
@@ -348,14 +362,22 @@ async def _ws_product(
     try:
         product = await entry.runtime_data.client.async_get_product(msg["product_id"])
     except EbagNotFoundError:
+        history = hass.data.get(DATA_HISTORY)
+        # Remembered, so the panel blocks adding it again and says why.
+        if history is not None and history.set_gone(msg["product_id"], True):
+            await history.async_save()
         connection.send_error(
-            msg["id"], websocket_api.ERR_NOT_FOUND, f"eBag has no product {msg['product_id']}"
+            msg["id"],
+            websocket_api.ERR_NOT_FOUND,
+            f"Product {msg['product_id']} is no longer on eBag, so it cannot be added.",
         )
         return
     except EbagError as err:
         connection.send_error(msg["id"], "request_failed", f"eBag request failed: {err}")
         return
     history = hass.data.get(DATA_HISTORY)
+    if history is not None and history.set_gone(product.product_id, False):
+        await history.async_save()
     trend = history.trend(product.product_id, product.price_eur) if history else None
     if history:
         history.observe(product.product_id, product.price_eur, only_known=True)
@@ -475,23 +497,39 @@ async def _ws_search_products(
     found: list[dict[str, Any]] = []
     live_error: str | None = None
     # One letter finds half the shop; eBag's search starts at two.
-    if msg["live"] and len(query) >= MIN_LIVE_QUERY:
+    live = msg["live"] and len(query) >= MIN_LIVE_QUERY
+    if live:
         try:
             found = await async_live_search(hass, query, limit)
         except SearchError as err:
             _LOGGER.debug("eBag search failed: %s", err)
             live_error = str(err)
+        # A product number is looked up on its own page: the search does not find numbers,
+        # and a page that is gone is how a product no longer on eBag is told.
+        if query.isdigit() and (client := _any_client(hass)) is not None:
+            try:
+                found.insert(0, await async_lookup_id(client, history, int(query)))
+            except SearchError as err:
+                live_error = live_error or str(err)
+    changed = False
     for hit in found:
         # Today's price of a product bought before is one more point of its price history.
         if hit["price_eur"]:
             history.observe(hit["product_id"], Decimal(hit["price_eur"]), only_known=True)
+        changed = history.set_gone(hit["product_id"], hit["gone"]) or changed
+    if changed:
+        await history.async_save()
+    items = merge_results(bought, found, limit)
+    if query.isdigit():
+        # The product with exactly that number comes first.
+        items.sort(key=lambda item: item["product_id"] != int(query))
     connection.send_result(
         msg["id"],
         {
             "query": query,
-            "items": merge_results(bought, found, limit),
+            "items": items,
             "bought": len(bought),
-            "live": msg["live"] and len(query) >= MIN_LIVE_QUERY,
+            "live": live,
             "live_error": live_error,
         },
     )

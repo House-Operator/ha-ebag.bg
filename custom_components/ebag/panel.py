@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import logging
 from collections import OrderedDict
 from http import HTTPStatus
 from pathlib import Path
@@ -15,6 +16,7 @@ from homeassistant.components import frontend, panel_custom, websocket_api
 from homeassistant.components.http import KEY_HASS, HomeAssistantView, StaticPathConfig
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers import device_registry as dr
+from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
 from .api import EbagError, EbagNotFoundError
@@ -40,6 +42,9 @@ WS_FORGET_UNKNOWN = "ebag/forget_unknown"
 IMAGE_CACHE_SIZE = 256
 MAX_IMAGE_BYTES = 2_000_000
 IMAGE_TIMEOUT = aiohttp.ClientTimeout(total=10)
+
+
+_LOGGER = logging.getLogger(__name__)
 
 
 class ProductImageView(HomeAssistantView):
@@ -77,12 +82,19 @@ class ProductImageView(HomeAssistantView):
         try:
             async with session.get(product_image_url(image_id), timeout=IMAGE_TIMEOUT) as response:
                 if response.status != HTTPStatus.OK:
+                    _LOGGER.warning(
+                        "eBag answered HTTP %s for picture %s", response.status, image_id
+                    )
                     raise web.HTTPNotFound
                 content_type = response.content_type
                 if not content_type.startswith("image/"):
+                    _LOGGER.warning(
+                        "eBag sent %s instead of a picture for picture %s", content_type, image_id
+                    )
                     raise web.HTTPNotFound
                 body = await response.content.read(MAX_IMAGE_BYTES + 1)
         except (aiohttp.ClientError, TimeoutError) as err:
+            _LOGGER.warning("Could not fetch picture %s from eBag: %s", image_id, err)
             raise web.HTTPBadGateway from err
         if len(body) > MAX_IMAGE_BYTES:
             raise web.HTTPNotFound
@@ -150,10 +162,21 @@ def _account_view(hass: HomeAssistant, entry: EbagConfigEntry) -> dict[str, Any]
         (DOMAIN, entry.entry_id), entry.entry_id
     )
     cart = entry.runtime_data.data.cart
+    avatar = next(
+        (
+            e.entity_id
+            for e in er.async_entries_for_config_entry(er.async_get(hass), entry.entry_id)
+            if e.domain == "image"
+        ),
+        None,
+    )
     return {
         "entry_id": entry.entry_id,
         "title": entry.title,
         "device_id": device.id if device else None,
+        # The profile picture is an image entity: Home Assistant caches it and serves it
+        # through its image proxy, the panel only shows `entity_picture` of that entity.
+        "avatar_entity_id": avatar,
         "total_eur": str(cart.total_eur) if cart.total_eur is not None else None,
         "items": cart_as_list(cart, hass.data[DATA_BARCODES]),
     }

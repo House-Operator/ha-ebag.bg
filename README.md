@@ -93,8 +93,13 @@ browser:
   (every scanned code without a mapping is remembered, also those scanned through
   `ebag.scan_barcode`; map or dismiss each), the cart lines that have no barcode yet (*Scan
   code*), and everything that is mapped, with pictures, and *Remove*.
-- **Pictures** are fetched through Home Assistant, so they show whatever proxy sits in
-  front of it.
+- **Pictures** are fetched through Home Assistant (from a link it signs for the page, so
+  they show whatever proxy sits in front of it). Each picture is fetched from eBag once and
+  kept by Home Assistant (until it restarts) and by the page. If one cannot be loaded the
+  box shows a red `!` and the cart says why (for example `HTTP 401`); the reason from eBag's
+  side is in the Home Assistant log. The account's *Profile picture* entity is shown next to
+  the account name; Home Assistant caches it and only fetches it again when eBag's address for
+  it changes.
 
 #### Scanning on a phone
 

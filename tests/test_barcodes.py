@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import re
+from datetime import timedelta
 from pathlib import Path
 from typing import Any
 from unittest.mock import MagicMock, patch
 
 import pytest
 from homeassistant.components import websocket_api
+from homeassistant.components.http.auth import async_sign_path
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
@@ -583,6 +585,62 @@ async def test_product_image_needs_a_signed_in_user(
     client = await hass_client_no_auth()
 
     assert (await client.get("/api/ebag/image/163422")).status == 401
+
+
+async def test_product_image_loads_from_a_link_home_assistant_signed(
+    hass: HomeAssistant,
+    hass_client_no_auth: ClientSessionGenerator,
+    aioclient_mock: AiohttpClientMocker,
+) -> None:
+    """The panel asks Home Assistant to sign the path (auth/sign_path), so the request
+    needs no Authorization header."""
+    aioclient_mock.get(
+        "https://ebag.bg/products/images/163422/400/webp",
+        content=b"RIFFpicture",
+        headers={"Content-Type": "image/webp"},
+    )
+    await async_setup_component(hass, "http", {})
+    hass.http.register_view(ProductImageView())
+    client = await hass_client_no_auth()
+    signed = async_sign_path(hass, "/api/ebag/image/163422", timedelta(minutes=5))
+
+    reply = await client.get(signed)
+
+    assert reply.status == 200
+    assert reply.content_type == "image/webp"
+    assert await reply.read() == b"RIFFpicture"
+
+
+async def test_product_image_failure_is_logged(
+    hass: HomeAssistant,
+    hass_client: ClientSessionGenerator,
+    aioclient_mock: AiohttpClientMocker,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    aioclient_mock.get("https://ebag.bg/products/images/5/400/webp", status=403)
+    await async_setup_component(hass, "http", {})
+    hass.http.register_view(ProductImageView())
+    client = await hass_client()
+
+    assert (await client.get("/api/ebag/image/5")).status == 404
+    assert "eBag answered HTTP 403 for picture 5" in caplog.text
+
+
+async def test_overview_names_the_profile_picture_entity(
+    hass: HomeAssistant,
+    client: MagicMock,
+    mock_entry: MockConfigEntry,
+    hass_ws_client: WebSocketGenerator,
+) -> None:
+    await _setup(hass, mock_entry)
+
+    reply = await _panel_ws(hass, hass_ws_client, {"type": "ebag/overview"})
+
+    (account,) = reply["result"]["accounts"]
+    state = hass.states.get(account["avatar_entity_id"])
+    assert state is not None
+    assert account["avatar_entity_id"].startswith("image.")
+    assert "entity_picture" in state.attributes
 
 
 @pytest.mark.parametrize(

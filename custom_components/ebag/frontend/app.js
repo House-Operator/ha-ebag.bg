@@ -8,10 +8,11 @@
  */
 
 import { PAGE_SIZE } from "./lib/catalog.js";
+import { mappedMessage } from "./lib/mappings.js";
 import { STATE, ScanFlow } from "./lib/scan-flow.js";
 import { DEFAULT_VIEW } from "./lib/cart-view.js";
 import { el } from "./components/dom.js";
-import { appBar, footer, navTabs, staleBanner, statusBar, unavailableCards } from "./components/shell.js";
+import { appBar, conflictCard, footer, navTabs, staleBanner, statusBar, unavailableCards } from "./components/shell.js";
 import {
   DARK_LEVEL,
   FRAME_GAP_MS,
@@ -79,6 +80,8 @@ export class EbagApp extends HTMLElement {
     this._view = "overview"; // "overview", "cart", "scanner" or "barcodes"
     this._mapDraft = { barcode: "", product: "" }; // the "map a barcode" form
     this._unknownDrafts = new Map(); // barcode -> product ID typed for it
+    this._conflict = null; // a barcode that belongs to another product, waiting for a decision
+    this._mappingUi = { query: "", filter: "all", editing: null, removing: null, draft: { barcode: "", product: "" } };
     // The products bought before, as the Barcodes page lists them (loaded a page at a time).
     this._catalog = { query: "", filter: "unmapped", page: null, loading: false, error: null, drafts: new Map(), paint: null, timer: null, ticket: 0 };
     this.attachShadow({ mode: "open" });
@@ -568,6 +571,7 @@ export class EbagApp extends HTMLElement {
   }
 
   _leaveScanning() {
+    this._conflict = null;
     this._stopCamera();
     this._closeNative();
     this._flow.dispatch({ type: "RESET" });
@@ -634,31 +638,105 @@ export class EbagApp extends HTMLElement {
     else run();
   }
 
-  async _map(barcode, productId) {
-    const result = await this._call("map_barcode", { barcode, product_id: Number(productId) });
-    if (this._mapDraft.barcode === result.barcode) this._mapDraft = { barcode: "", product: "" };
-    this._unknownDrafts.delete(result.barcode);
-    this._status = { text: `Mapped ${result.barcode} to ${result.name}`, kind: "ok" };
+  /* Maps a barcode to a product. A barcode that belongs to another product is not
+   * replaced: the person is asked first (see `_conflict`), and `after` runs once it is saved. */
+  _map(barcode, productId, { after = null } = {}) {
+    return this._applyMapping(
+      (replace) =>
+        this._ws("ebag/map_barcode", { barcode, product_id: Number(productId), replace }),
+      after
+    );
+  }
+
+  /* Changes the code or the product of a mapping; the same rule about replacing. */
+  _editMapping(barcode, { newBarcode = null, productId = null } = {}) {
+    return this._applyMapping((replace) => {
+      const request = { barcode, replace };
+      if (newBarcode) request.new_barcode = newBarcode;
+      if (productId) request.product_id = Number(productId);
+      return this._ws("ebag/edit_mapping", request);
+    });
+  }
+
+  async _applyMapping(call, after = null) {
+    const result = await call(false);
+    if (result.status === "conflict") {
+      // Nothing was changed. The question stays on screen until it is answered.
+      this._conflict = {
+        existing: result.existing,
+        requested: result.requested,
+        run: async () => {
+          const settled = await this._settleMapping(await call(true), after);
+          return settled;
+        },
+      };
+      this._status = null;
+      this._render();
+      // The question may be above what the person is looking at: bring it into view, and
+      // put the keyboard on the safe answer.
+      const dialog = this.shadowRoot.querySelector('[role="alertdialog"]');
+      dialog?.scrollIntoView?.({ block: "center", behavior: "smooth" });
+      this.shadowRoot.getElementById("ebag-conflict-keep")?.focus({ preventScroll: true });
+      return null;
+    }
+    return this._settleMapping(result, after);
+  }
+
+  async _settleMapping(result, after) {
+    const { mapping } = result;
+    this._conflict = null;
+    this._mappingUi.editing = null;
+    if (this._mapDraft.barcode === mapping.barcode) this._mapDraft = { barcode: "", product: "" };
+    this._unknownDrafts.delete(mapping.barcode);
+    this._status = { text: mappedMessage(result), kind: "ok" };
     this._catalogLoad();
     await this._load();
-    return result;
+    await after?.(mapping);
+    return mapping;
+  }
+
+  /* The answer to "this barcode is already mapped". */
+  async _resolveConflict(replace) {
+    const conflict = this._conflict;
+    if (!conflict) return;
+    if (!replace) {
+      this._conflict = null;
+      this._render();
+      return;
+    }
+    await this._act(async () => {
+      this._conflict = null;
+      await conflict.run();
+    });
+  }
+
+  /* A product's name, from what the page already has; null when it has not. */
+  _productName(productId) {
+    const known =
+      this._account?.items.find((item) => item.product_id === productId) ??
+      this._catalog.page?.items.find((item) => item.product_id === productId);
+    return known?.name ?? null;
   }
 
   async _mapAndAdd(barcode, productId) {
-    const result = await this._map(barcode, productId);
-    // Only if the person has not backed out of this barcode in the meantime.
-    if (this._flow.unmappedBarcode !== barcode) return;
-    this._flowEvent({
-      type: "LOOKUP_PRODUCT",
-      productId,
-      barcode: result.barcode,
-      note: `Mapped ${result.barcode} to this product.`,
+    await this._map(barcode, productId, {
+      after: (mapping) => {
+        // Only if the person has not backed out of this barcode in the meantime.
+        if (this._flow.unmappedBarcode !== barcode) return;
+        this._flowEvent({
+          type: "LOOKUP_PRODUCT",
+          productId,
+          barcode: mapping.barcode,
+          note: `Mapped ${mapping.barcode} to this product.`,
+        });
+      },
     });
   }
 
   async _unmap(barcode) {
     await this._call("unmap_barcode", { barcode });
     this._status = { text: `Removed ${barcode}`, kind: "ok" };
+    this._mappingUi.removing = null;
     this._catalogLoad();
     await this._load();
   }
@@ -1130,6 +1208,8 @@ export class EbagApp extends HTMLElement {
       barcodes: () => barcodesPage(this, keepVideo),
     }[this._view]();
     const notices = [...unavailable, staleBanner(this)];
+    const conflict = conflictCard(this);
+    if (conflict) notices.push(conflict);
     if (this._status) notices.push(statusBar(this));
     if (this._imageError) {
       notices.push(el("div", { class: "hint", textContent: `Some pictures could not be loaded (${this._imageError}).` }));

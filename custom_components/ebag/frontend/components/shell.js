@@ -1,6 +1,7 @@
 /* The parts around every page: notices about accounts, the status line, the stale-script
  * banner, the footer. */
 
+import { conflictText } from "../lib/mappings.js";
 import { el } from "./dom.js";
 
 export function unavailableCards(app) {
@@ -93,4 +94,23 @@ export function navTabs(app) {
     nav.append(button);
   }
   return nav;
+}
+
+/* A barcode that already belongs to another product: nothing has been changed, and the person
+ * must say whether to replace it. */
+export function conflictCard(app) {
+  const conflict = app._conflict;
+  if (!conflict) return null;
+  return el("section", { class: "card failure", role: "alertdialog", aria: { label: "Barcode already in use" } },
+    el("h2", { textContent: "This barcode is already mapped" }),
+    el("div", { textContent: conflictText(conflict, (id) => app._productName(id)) }),
+    el("div", { class: "hint", textContent: "Nothing has been changed yet." }),
+    el("div", { class: "row" },
+      app._button("Replace it", () => app._resolveConflict(true), "danger"),
+      // The id lets a redraw put the keyboard back on this button.
+      Object.assign(app._button("Keep the current one", () => app._resolveConflict(false), "primary", true), {
+        id: "ebag-conflict-keep",
+      })
+    )
+  );
 }

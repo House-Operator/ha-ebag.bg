@@ -34,9 +34,11 @@ from custom_components.ebag.images import images_for
 from custom_components.ebag.panel import (
     DATA_ASSETS_VERSION,
     ProductImageView,
+    _ws_edit_mapping,
     _ws_forget_unknown,
     _ws_known_products,
     _ws_lookup_barcode,
+    _ws_map_barcode,
     _ws_overview,
     _ws_product,
     _ws_refresh,
@@ -411,6 +413,8 @@ async def _panel_ws(hass: HomeAssistant, hass_ws_client: WebSocketGenerator, mes
         _ws_lookup_barcode,
         _ws_forget_unknown,
         _ws_known_products,
+        _ws_map_barcode,
+        _ws_edit_mapping,
     ):
         websocket_api.async_register_command(hass, command)
     ws = await hass_ws_client(hass)

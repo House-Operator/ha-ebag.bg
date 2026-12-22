@@ -211,7 +211,7 @@ what is mapped. The same can be done with the panel's *Barcodes* page and with a
 
 | Action | Fields |
 | --- | --- |
-| `ebag.map_barcode` | `barcode`, `product_id` (checked against the site; returns the product name) |
+| `ebag.map_barcode` | `barcode`, `product_id` (checked against the site; returns the product name), `replace` (default on: remaps a barcode that belongs to another product; off: stops with an error instead) |
 | `ebag.unmap_barcode` | `barcode` |
 | `ebag.scan_barcode` | account (device), `barcode`, `quantity` (default 1): adds the mapped product to the cart without asking (for automations and shortcuts) |
 
@@ -221,6 +221,20 @@ within 2 seconds, so it was not added again). An unknown barcode is also kept
 (the 50 most recent) on the panel's Barcodes page, and fires the `ebag_unknown_barcode` event (`barcode`, `entry_ids`), so an automation
 can notify you. A 12-digit UPC-A code and the same code as 13-digit EAN-13 are treated as
 one barcode.
+
+On the panel's *Barcodes* page:
+
+- **A barcode is never taken from another product unasked.** If the code you map (or scan, or
+  correct) already belongs to a different product, nothing changes and the panel asks:
+  *"3800… is already mapped to X. Replace that with Y?"* with *Replace it* or *Keep the
+  current one*. Mapping the same product again is not a conflict. A product may have several
+  barcodes (different packs); the panel says so when it now has more than one.
+- **Edit** a mapping to point its barcode at another product, or to correct a mistyped code;
+  only what you changed is sent. **Remove** asks *Remove it?* first.
+- **Search and filter** the mapped barcodes (barcode, name or product ID; or only products with
+  several barcodes).
+- The action `ebag.map_barcode` keeps replacing by default so existing automations work; set
+  `replace: false` to make it stop instead.
 
 ## Installation
 

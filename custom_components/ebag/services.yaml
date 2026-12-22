@@ -100,6 +100,10 @@ map_barcode:
         number:
           min: 1
           mode: box
+    replace:
+      default: true
+      selector:
+        boolean:
 
 unmap_barcode:
   fields:

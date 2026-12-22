@@ -118,6 +118,17 @@ class BarcodeMapping:
         }
 
 
+class BarcodeConflict(Exception):
+    """A barcode is already mapped to another product. `existing` is that mapping."""
+
+    def __init__(self, existing: BarcodeMapping) -> None:
+        super().__init__(
+            f"The barcode {existing.barcode} is already mapped to {existing.name} "
+            f"(product {existing.product_id})"
+        )
+        self.existing = existing
+
+
 @dataclass(frozen=True, slots=True)
 class UnknownBarcode:
     """A scanned code that has no mapping yet, kept so it can be mapped later."""
@@ -195,18 +206,8 @@ class BarcodeStore:
         await self._async_save()
         return True
 
-    async def async_map(self, client: EbagClient, barcode: str, product_id: int) -> BarcodeMapping:
-        """Map a barcode to a product, replacing any earlier mapping of the barcode.
-
-        The product is looked up on the site first, which validates the id and
-        provides the name shown in lists.
-
-        Raises:
-            ValueError: if the barcode is empty or too long, or its check digit is wrong
-                (no request is made to the site in that case).
-            EbagNotFoundError: if the site has no such product.
-            EbagError: if the lookup fails otherwise.
-        """
+    def _checked(self, barcode: str) -> str:
+        """The normalized barcode, or ValueError if it cannot be a barcode."""
         problem = barcode_problem(barcode)
         if problem == PROBLEM_UNUSABLE:
             raise ValueError("The barcode is empty, too long or contains spaces")
@@ -215,9 +216,69 @@ class BarcodeStore:
                 f"The check digit of {normalize_barcode(barcode)} is wrong, "
                 "so the code was probably misread or mistyped"
             )
-        code = normalize_barcode(barcode)
+        return normalize_barcode(barcode)
+
+    async def async_map(
+        self, client: EbagClient, barcode: str, product_id: int, *, replace: bool = True
+    ) -> BarcodeMapping:
+        """Map a barcode to a product.
+
+        A barcode that is already mapped to a *different* product is only remapped when
+        `replace` is true; otherwise `BarcodeConflict` says what it is mapped to now.
+        The product is looked up on the site first, which validates the id and
+        provides the name shown in lists.
+
+        Raises:
+            ValueError: if the barcode is empty or too long, or its check digit is wrong
+                (no request is made to the site in that case).
+            BarcodeConflict: if the barcode belongs to another product and `replace` is false.
+            EbagNotFoundError: if the site has no such product.
+            EbagError: if the lookup fails otherwise.
+        """
+        code = self._checked(barcode)
+        existing = self._mappings.get(code)
+        if existing is not None and existing.product_id != product_id and not replace:
+            raise BarcodeConflict(existing)
         product = await client.async_get_product(product_id)
         mapping = BarcodeMapping(code, product.product_id, product.name, product.image_id)
+        self._mappings[code] = mapping
+        self._unknown.pop(code, None)
+        await self._async_save()
+        return mapping
+
+    async def async_edit(
+        self,
+        client: EbagClient,
+        barcode: str,
+        *,
+        new_barcode: str | None = None,
+        product_id: int | None = None,
+        replace: bool = False,
+    ) -> BarcodeMapping:
+        """Change the code of a mapping, the product it stands for, or both.
+
+        Raises:
+            LookupError: if `barcode` has no mapping.
+            ValueError: if the new barcode cannot be a barcode.
+            BarcodeConflict: if the new barcode belongs to another mapping and `replace`
+                is false.
+            EbagNotFoundError, EbagError: as for `async_map`.
+        """
+        old_code = normalize_barcode(barcode)
+        current = self._mappings.get(old_code)
+        if current is None:
+            raise LookupError(f"The barcode {old_code} is not mapped.")
+        code = self._checked(new_barcode) if new_barcode is not None else old_code
+        taken = self._mappings.get(code)
+        if code != old_code and taken is not None and not replace:
+            raise BarcodeConflict(taken)
+        target = current.product_id if product_id is None else product_id
+        if target == current.product_id:
+            mapping = BarcodeMapping(code, current.product_id, current.name, current.image_id)
+        else:
+            product = await client.async_get_product(target)
+            mapping = BarcodeMapping(code, product.product_id, product.name, product.image_id)
+        self._mappings.pop(old_code, None)
         self._mappings[code] = mapping
         self._unknown.pop(code, None)
         await self._async_save()

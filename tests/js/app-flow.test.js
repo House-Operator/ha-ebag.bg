@@ -70,6 +70,14 @@ async function scan(app, code = CODE) {
 }
 
 const text = (app) => app.shadowRoot.textContent;
+const mapped = (barcode, product_id = 4618, name = "Салата", extra = {}) => ({
+  status: "mapped",
+  mapping: { barcode, product_id, name, image_id: null },
+  replaced: null,
+  product_barcodes: [barcode],
+  ...extra,
+});
+const mapsAsked = (calls) => calls.filter((c) => c.type === "ebag/map_barcode");
 
 test("a scan shows the product and adds nothing", async () => {
   const { app, adds, count } = await mount();
@@ -222,12 +230,12 @@ test("an unmapped barcode waits for a choice and never adds by itself", async ()
 test("mapping an unknown barcode still asks how many before adding", async () => {
   const { app, adds, calls } = await mount({
     "ebag/lookup_barcode": (m) => ({ barcode: m.barcode, mapping: null }),
-    map_barcode: (m) => ({ response: { barcode: m.service_data.barcode, name: "Солети", product_id: 414458 } }),
+    "ebag/map_barcode": (m) => mapped(m.barcode, 414458, "Солети"),
   });
   await scan(app);
   await app._mapAndAdd(CODE, 414458);
   await later(30);
-  assert.ok(calls.some((c) => c.service === "map_barcode"));
+  assert.ok(mapsAsked(calls).length === 1);
   assert.equal(app._flow.state, "awaiting_confirmation");
   assert.equal(adds().length, 0);
 });
@@ -292,7 +300,7 @@ test("the Barcodes page lists the products bought before, without a barcode firs
 test("a barcode typed for a listed product maps that product", async () => {
   const { app, calls } = await mount({
     "ebag/known_products": PAGE,
-    map_barcode: (m) => ({ response: { barcode: m.service_data.barcode, name: "Салата", product_id: 4618 } }),
+    "ebag/map_barcode": (m) => mapped(m.barcode),
   });
   await app._showView("barcodes");
   await later(30);
@@ -304,10 +312,11 @@ test("a barcode typed for a listed product maps that product", async () => {
   );
   map.click();
   await later(60);
-  const mapped = calls.filter((c) => c.service === "map_barcode");
-  assert.equal(mapped.length, 1);
-  assert.equal(mapped[0].service_data.barcode, "3800082900567");
-  assert.equal(mapped[0].service_data.product_id, 4618);
+  const asked = mapsAsked(calls);
+  assert.equal(asked.length, 1);
+  assert.equal(asked[0].barcode, "3800082900567");
+  assert.equal(asked[0].product_id, 4618);
+  assert.equal(asked[0].replace, false, "the panel never replaces without asking");
   assert.equal(calls.filter((c) => c.service === "add_to_cart").length, 0, "mapping never adds to the cart");
   assert.ok(calls.filter((c) => c.type === "ebag/known_products").length >= 2, "the list is read again");
 });
@@ -344,4 +353,166 @@ test("a failed load is shown, not hidden", async () => {
   await app._showView("barcodes");
   await later(30);
   assert.match(text(app), /Could not load the products: not_ready/);
+});
+
+
+/* ---- a barcode that already belongs to another product ------------------------------ */
+
+const EXISTING = { barcode: CODE, product_id: 414458, name: "Солети", image_id: null };
+const conflictFor = (productId = 4618) => ({
+  status: "conflict",
+  existing: EXISTING,
+  requested: { barcode: CODE, product_id: productId },
+});
+
+async function mapForm(app, barcode, productId) {
+  await app._showView("barcodes");
+  await later(30);
+  app._mapDraft = { barcode, product: String(productId) };
+  app._render();
+  [...app.shadowRoot.querySelectorAll("button")].find((b) => b.textContent === "Map" && !b.closest(".item")).click();
+  await later(40);
+}
+
+test("mapping a barcode of another product asks first and changes nothing", async () => {
+  const { app, calls } = await mount({ "ebag/map_barcode": () => conflictFor() });
+  await mapForm(app, CODE, 4618);
+  assert.equal(mapsAsked(calls).length, 1);
+  assert.match(text(app), /This barcode is already mapped/);
+  assert.match(text(app), /already mapped to Солети \(product 414458\)/);
+  assert.match(text(app), /Nothing has been changed yet/);
+  const focused = app.shadowRoot.activeElement;
+  assert.equal(focused?.textContent, "Keep the current one", "the keyboard is on the safe answer");
+});
+
+test("keeping the current mapping sends nothing more", async () => {
+  const { app, calls } = await mount({ "ebag/map_barcode": () => conflictFor() });
+  await mapForm(app, CODE, 4618);
+  [...app.shadowRoot.querySelectorAll("button")].find((b) => b.textContent === "Keep the current one").click();
+  await later(40);
+  assert.equal(mapsAsked(calls).length, 1);
+  assert.equal(app._conflict, null);
+  assert.doesNotMatch(text(app), /already mapped to Солети/);
+});
+
+test("replacing asks the server again, this time with replace", async () => {
+  const { app, calls } = await mount({
+    "ebag/map_barcode": (m) => (m.replace ? mapped(m.barcode, 4618, "Салата", { replaced: EXISTING }) : conflictFor()),
+  });
+  await mapForm(app, CODE, 4618);
+  [...app.shadowRoot.querySelectorAll("button")].find((b) => b.textContent === "Replace it").click();
+  await later(60);
+  const asked = mapsAsked(calls);
+  assert.deepEqual(asked.map((c) => c.replace), [false, true]);
+  assert.equal(app._conflict, null);
+  assert.match(text(app), /It stood for Солети \(product 414458\) before/);
+});
+
+test("a conflict while mapping to add never adds, and replacing still asks how many", async () => {
+  const { app, calls, adds } = await mount({
+    "ebag/lookup_barcode": (m) => ({ barcode: m.barcode, mapping: null }),
+    "ebag/map_barcode": (m) => (m.replace ? mapped(m.barcode, 414458, "Солети") : conflictFor(414458)),
+  });
+  await scan(app);
+  await app._mapAndAdd(CODE, 414458);
+  await later(30);
+  assert.equal(app._flow.state, "unmapped");
+  assert.ok(app._conflict);
+  assert.equal(adds().length, 0);
+  await app._resolveConflict(true);
+  await later(60);
+  assert.equal(app._flow.state, "awaiting_confirmation");
+  assert.equal(adds().length, 0);
+  assert.equal(mapsAsked(calls).length, 2);
+});
+
+test("a product that now has several barcodes is told so", async () => {
+  const { app } = await mount({
+    "ebag/map_barcode": (m) => mapped(m.barcode, 4618, "Салата", { product_barcodes: ["111", m.barcode] }),
+  });
+  await mapForm(app, CODE, 4618);
+  assert.match(text(app), /This product now has 2 barcodes/);
+});
+
+/* ---- the list of mapped barcodes ------------------------------------------------------ */
+
+const MAPPINGS = [
+  { barcode: "3800082900567", product_id: 414458, name: "Солети", image_id: null },
+  { barcode: "0036000291452", product_id: 4618, name: "Салата", image_id: null },
+  { barcode: "3830000000011", product_id: 4618, name: "Салата", image_id: null },
+];
+const withMappings = (extra = {}) => ({
+  "ebag/overview": { accounts: [ACCOUNT], unavailable: [], mappings: MAPPINGS, unknown: [], history: null, assets_version: "v" },
+  "ebag/known_products": PAGE,
+  ...extra,
+});
+
+test("mapped barcodes can be searched and filtered, and several barcodes are flagged", async () => {
+  const { app } = await mount(withMappings());
+  await app._showView("barcodes");
+  await later(30);
+  assert.match(text(app), /Mapped barcodes \(3\)/);
+  assert.match(text(app), /This product has 2 barcodes/);
+  const root = app.shadowRoot;
+  const rows = () => root.querySelectorAll(".mapping-list .item").length;
+  assert.equal(rows(), 3);
+  const filter = root.getElementById("ebag-mapping-filter");
+  filter.value = "several";
+  filter.dispatchEvent(new Event("change"));
+  assert.equal(rows(), 2);
+  const search = root.getElementById("ebag-mapping-search");
+  search.value = "0036000";
+  search.dispatchEvent(new Event("input"));
+  assert.equal(rows(), 1);
+  assert.match(text(app), /Showing 1 of 3/);
+});
+
+test("removing a mapping asks again, and keeping it removes nothing", async () => {
+  const { app, calls } = await mount(withMappings({ unmap_barcode: { response: {} } }));
+  await app._showView("barcodes");
+  await later(30);
+  const click = (label) => [...app.shadowRoot.querySelectorAll(".mapping-list button")].find((b) => b.textContent === label).click();
+  click("Remove");
+  await later(10);
+  assert.match(text(app), /Remove 0036000291452\?|Remove 3830000000011\?|Remove 3800082900567\?/);
+  assert.equal(calls.filter((c) => c.service === "unmap_barcode").length, 0, "the first tap removes nothing");
+  click("Keep");
+  await later(10);
+  assert.equal(calls.filter((c) => c.service === "unmap_barcode").length, 0);
+  click("Remove");
+  await later(10);
+  click("Remove");
+  await later(40);
+  assert.equal(calls.filter((c) => c.service === "unmap_barcode").length, 1);
+});
+
+test("editing a mapping sends only what changed, and conflicts ask first", async () => {
+  const { app, calls } = await mount(
+    withMappings({
+      "ebag/edit_mapping": (m) =>
+        m.new_barcode && !m.replace
+          ? { status: "conflict", existing: MAPPINGS[1], requested: { barcode: m.new_barcode, product_id: null } }
+          : mapped(m.new_barcode ?? m.barcode, m.product_id ?? 414458, "Солети"),
+    })
+  );
+  await app._showView("barcodes");
+  await later(30);
+  const root = app.shadowRoot;
+  [...root.querySelectorAll(".mapping-list button")].find((b) => b.textContent === "Edit").click();
+  await later(10);
+  const barcode = root.getElementById("ebag-edit-barcode");
+  barcode.value = "3800082900567";
+  barcode.dispatchEvent(new Event("input"));
+  [...root.querySelectorAll(".mapping-list button")].find((b) => b.textContent === "Save").click();
+  await later(40);
+  const asked = calls.filter((c) => c.type === "ebag/edit_mapping");
+  assert.equal(asked.length, 1);
+  assert.equal(asked[0].barcode, "0036000291452");
+  assert.equal(asked[0].new_barcode, "3800082900567");
+  assert.equal(asked[0].product_id, undefined, "the product was not changed, so it is not sent");
+  assert.equal(asked[0].replace, false);
+  assert.ok(app._conflict, "the code belongs to another product: asked first");
+  await app._resolveConflict(true);
+  await later(60);
+  assert.deepEqual(calls.filter((c) => c.type === "ebag/edit_mapping").map((c) => c.replace), [false, true]);
 });

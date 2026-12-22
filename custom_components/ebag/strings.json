@@ -203,6 +203,10 @@
         "product_id": {
           "name": "Product ID",
           "description": "The eBag product number, for example 414458."
+        },
+        "replace": {
+          "name": "Replace an existing mapping",
+          "description": "When the barcode is already mapped to another product: replace it (on), or stop with an error (off). The panel always asks you first."
         }
       }
     },

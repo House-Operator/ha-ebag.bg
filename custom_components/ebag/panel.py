@@ -12,12 +12,13 @@ from aiohttp import web
 from homeassistant.components import frontend, panel_custom, websocket_api
 from homeassistant.components.http import KEY_HASS, HomeAssistantView
 from homeassistant.core import HomeAssistant, callback
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
 from homeassistant.util.hass_dict import HassKey
 
 from .api import EbagError, EbagNotFoundError
-from .barcodes import DATA_BARCODES, barcode_problem, normalize_barcode
+from .barcodes import DATA_BARCODES, BarcodeConflict, barcode_problem, normalize_barcode
 from .cart_view import cart_as_list
 from .catalog import FILTERS, known_products_page
 from .const import DOMAIN
@@ -25,6 +26,7 @@ from .coordinator import EbagConfigEntry, EbagData, EbagDataUpdateCoordinator
 from .history import DATA_HISTORY
 from .images import ImageError, images_for
 from .order_import import is_importing
+from .services import async_edit_barcode, async_map_barcode
 
 PANEL_URL_PATH = "ebag-scanner"
 PANEL_ELEMENT = "ebag-scanner"
@@ -40,6 +42,8 @@ WS_PRODUCT = "ebag/product"
 WS_LOOKUP_BARCODE = "ebag/lookup_barcode"
 WS_FORGET_UNKNOWN = "ebag/forget_unknown"
 WS_KNOWN_PRODUCTS = "ebag/known_products"
+WS_MAP_BARCODE = "ebag/map_barcode"
+WS_EDIT_MAPPING = "ebag/edit_mapping"
 
 
 _LOGGER = logging.getLogger(__name__)
@@ -120,6 +124,8 @@ async def async_setup_frontend(hass: HomeAssistant) -> None:
         _ws_lookup_barcode,
         _ws_forget_unknown,
         _ws_known_products,
+        _ws_map_barcode,
+        _ws_edit_mapping,
     ):
         websocket_api.async_register_command(hass, command)
 
@@ -431,3 +437,100 @@ def _ws_known_products(
             limit=msg["limit"],
         ),
     )
+
+
+def _mapping_result(hass: HomeAssistant, mapping: Any, replaced: Any = None) -> dict[str, Any]:
+    """What the panel is told after a mapping was saved."""
+    store = hass.data[DATA_BARCODES]
+    return {
+        "status": "mapped",
+        "mapping": mapping.as_dict(),
+        "replaced": replaced.as_dict() if replaced else None,
+        # Every code of the product, so the panel can say when it now has several.
+        "product_barcodes": sorted(m.barcode for m in store.for_product(mapping.product_id)),
+    }
+
+
+def _conflict_result(err: BarcodeConflict, requested: dict[str, Any]) -> dict[str, Any]:
+    """A barcode that belongs to another product: nothing was changed, the person decides."""
+    return {"status": "conflict", "existing": err.existing.as_dict(), "requested": requested}
+
+
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): WS_MAP_BARCODE,
+        vol.Required("barcode"): str,
+        vol.Required("product_id"): vol.All(int, vol.Range(min=1)),
+        vol.Optional("replace", default=False): bool,
+    }
+)
+@websocket_api.async_response
+async def _ws_map_barcode(
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
+) -> None:
+    """Map a barcode to a product. A barcode of another product is not replaced unless
+    `replace` is true: the answer is `conflict` with what it is mapped to, and nothing changes.
+    """
+    store = hass.data[DATA_BARCODES]
+    before = store.get(msg["barcode"])
+    try:
+        mapping = await async_map_barcode(
+            hass, msg["barcode"], msg["product_id"], replace=msg["replace"]
+        )
+    except BarcodeConflict as err:
+        connection.send_result(
+            msg["id"],
+            _conflict_result(
+                err, {"barcode": err.existing.barcode, "product_id": msg["product_id"]}
+            ),
+        )
+        return
+    except HomeAssistantError as err:
+        connection.send_error(msg["id"], "failed", str(err))
+        return
+    replaced = before if before and before.product_id != mapping.product_id else None
+    connection.send_result(msg["id"], _mapping_result(hass, mapping, replaced))
+
+
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): WS_EDIT_MAPPING,
+        vol.Required("barcode"): str,
+        vol.Optional("new_barcode"): str,
+        vol.Optional("product_id"): vol.All(int, vol.Range(min=1)),
+        vol.Optional("replace", default=False): bool,
+    }
+)
+@websocket_api.async_response
+async def _ws_edit_mapping(
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
+) -> None:
+    """Change the code or the product of a mapping; the same conflict rule as mapping."""
+    new_code = msg.get("new_barcode")
+    # What the new code was mapped to before, if this edit takes it over.
+    target = hass.data[DATA_BARCODES].get(new_code) if new_code is not None else None
+    try:
+        mapping = await async_edit_barcode(
+            hass,
+            msg["barcode"],
+            new_barcode=msg.get("new_barcode"),
+            product_id=msg.get("product_id"),
+            replace=msg["replace"],
+        )
+    except BarcodeConflict as err:
+        connection.send_result(
+            msg["id"],
+            _conflict_result(
+                err,
+                {
+                    "barcode": normalize_barcode(msg.get("new_barcode", "")),
+                    "product_id": msg.get("product_id"),
+                },
+            ),
+        )
+        return
+    except HomeAssistantError as err:
+        connection.send_error(msg["id"], "failed", str(err))
+        return
+    replaced = target if target and target.barcode != normalize_barcode(msg["barcode"]) else None
+    connection.send_result(msg["id"], _mapping_result(hass, mapping, replaced))

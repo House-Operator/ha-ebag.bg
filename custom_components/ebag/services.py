@@ -16,6 +16,7 @@ from homeassistant.util.hass_dict import HassKey
 from .api import EbagAuthError, EbagClient, EbagError, EbagNotFoundError
 from .barcodes import (
     DATA_BARCODES,
+    BarcodeConflict,
     BarcodeMapping,
     barcode_problem,
     normalize_barcode,
@@ -33,6 +34,7 @@ DATA_RECENT_SCANS: HassKey[dict[tuple[str, str], float]] = HassKey("ebag_recent_
 ATTR_PRODUCT_ID = "product_id"
 ATTR_QUANTITY = "quantity"
 ATTR_BARCODE = "barcode"
+ATTR_REPLACE = "replace"
 
 SERVICE_ADD_TO_CART = "add_to_cart"
 SERVICE_SET_CART_QUANTITY = "set_cart_quantity"
@@ -115,7 +117,13 @@ def async_register_services(hass: HomeAssistant) -> None:
         DOMAIN,
         SERVICE_MAP_BARCODE,
         _async_map_barcode,
-        schema=vol.Schema({vol.Required(ATTR_BARCODE): _BARCODE, **_PRODUCT_ID}),
+        schema=vol.Schema(
+            {
+                vol.Required(ATTR_BARCODE): _BARCODE,
+                **_PRODUCT_ID,
+                vol.Optional(ATTR_REPLACE, default=True): cv.boolean,
+            }
+        ),
         supports_response=SupportsResponse.OPTIONAL,
     )
     hass.services.async_register(
@@ -211,18 +219,27 @@ def _entries_not_just_scanned(
 
 async def _async_map_barcode(call: ServiceCall) -> dict[str, Any]:
     """Map a barcode to a product (shared by all accounts)."""
-    mapping = await async_map_barcode(
-        call.hass, call.data[ATTR_BARCODE], call.data[ATTR_PRODUCT_ID]
-    )
+    try:
+        mapping = await async_map_barcode(
+            call.hass,
+            call.data[ATTR_BARCODE],
+            call.data[ATTR_PRODUCT_ID],
+            replace=call.data[ATTR_REPLACE],
+        )
+    except BarcodeConflict as err:
+        raise ServiceValidationError(str(err)) from err
     return mapping.as_dict()
 
 
-async def async_map_barcode(hass: HomeAssistant, barcode: str, product_id: int) -> BarcodeMapping:
+async def async_map_barcode(
+    hass: HomeAssistant, barcode: str, product_id: int, *, replace: bool = True
+) -> BarcodeMapping:
     """Map a barcode to a product, validating the product on the site.
 
     Raises:
         ServiceValidationError: if the barcode or product is not valid, or no
             account is loaded to look the product up with.
+        BarcodeConflict: if the barcode belongs to another product and `replace` is false.
         HomeAssistantError: if the lookup fails.
     """
     entries = _loaded_entries(hass)
@@ -230,9 +247,46 @@ async def async_map_barcode(hass: HomeAssistant, barcode: str, product_id: int) 
         raise ServiceValidationError("Set up and load an eBag account first.")
     try:
         mapping = await hass.data[DATA_BARCODES].async_map(
-            entries[0].runtime_data.client, barcode, product_id
+            entries[0].runtime_data.client, barcode, product_id, replace=replace
         )
     except ValueError as err:
+        raise ServiceValidationError(str(err)) from err
+    except EbagNotFoundError as err:
+        raise ServiceValidationError(f"eBag has no product {product_id}.") from err
+    except EbagError as err:
+        raise HomeAssistantError(f"eBag request failed: {err}") from err
+    _refresh_cart_views(hass)
+    return mapping
+
+
+async def async_edit_barcode(
+    hass: HomeAssistant,
+    barcode: str,
+    *,
+    new_barcode: str | None = None,
+    product_id: int | None = None,
+    replace: bool = False,
+) -> BarcodeMapping:
+    """Change the code or the product of a mapping.
+
+    Raises:
+        ServiceValidationError: if the barcode is not mapped or not valid, or the product
+            does not exist.
+        BarcodeConflict: if the new barcode belongs to another mapping and `replace` is false.
+        HomeAssistantError: if the lookup fails.
+    """
+    entries = _loaded_entries(hass)
+    if not entries:
+        raise ServiceValidationError("Set up and load an eBag account first.")
+    try:
+        mapping = await hass.data[DATA_BARCODES].async_edit(
+            entries[0].runtime_data.client,
+            barcode,
+            new_barcode=new_barcode,
+            product_id=product_id,
+            replace=replace,
+        )
+    except (ValueError, LookupError) as err:
         raise ServiceValidationError(str(err)) from err
     except EbagNotFoundError as err:
         raise ServiceValidationError(f"eBag has no product {product_id}.") from err

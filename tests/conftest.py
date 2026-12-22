@@ -51,6 +51,9 @@ class FakeEbag:
         self.otp_secret: str | None = None
         self.orders_status = 200
         self.cart_body: str | None = None
+        # Models a site that only shows the cart after the session requested a page.
+        self.cart_needs_page_view = False
+        self.page_views: dict[str, list[str]] = {}
         self.cart = load_fixture("cart_filled.json")
         self.posts: list[tuple[str, dict[str, str]]] = []
         self._issued = 0
@@ -65,6 +68,7 @@ class FakeEbag:
     def app(self) -> web.Application:
         app = web.Application()
         app.router.add_get("/", self._home)
+        app.router.add_get("/cart/", self._home)
         app.router.add_post("/login/complete", self._login)
         app.router.add_get("/user/json", self._user)
         app.router.add_get("/orders/list/json", self._orders)
@@ -74,6 +78,11 @@ class FakeEbag:
         return app
 
     async def _home(self, request: web.Request) -> web.Response:
+        if "metadata_only" in request.query:
+            self.page_views.setdefault(request.cookies.get("sessionid", ""), []).append(
+                request.path
+            )
+            return web.json_response({})
         response = web.Response(text="<html></html>", content_type="text/html")
         response.set_cookie("csrftoken", "csrf-token")
         return response
@@ -110,7 +119,8 @@ class FakeEbag:
     async def _cart(self, request: web.Request) -> web.Response:
         if self.cart_body is not None:
             return web.Response(text=self.cart_body, content_type="application/json")
-        if not self.is_signed_in(request):
+        viewed = request.cookies.get("sessionid", "") in self.page_views
+        if not self.is_signed_in(request) or (self.cart_needs_page_view and not viewed):
             return web.json_response(load_fixture("cart_empty.json"))
         return web.json_response(self._cart_with_total())
 

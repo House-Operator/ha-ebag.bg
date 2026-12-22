@@ -31,6 +31,9 @@ CSRF_COOKIE = "csrftoken"
 REQUEST_TIMEOUT = aiohttp.ClientTimeout(total=30)
 USER_AGENT = "ha-ebag (Home Assistant custom integration)"
 
+# Pages whose metadata the website requests before it reads the cart.
+_CART_PAGES = ("/", "/cart/")
+
 # HTTP statuses the site uses for a missing or expired session.
 _UNAUTHENTICATED_STATUSES = frozenset({401, 403})
 # Statuses on the sign-in request that mean the credentials were not accepted.
@@ -151,8 +154,20 @@ class EbagClient:
         return [OrderSummary.from_api(order) for order in results]
 
     async def async_get_cart(self) -> Cart:
-        """Return the current cart."""
-        cart = Cart.from_api(await self._call("GET", "/cart/json"))
+        """Return the current cart.
+
+        A signed-in session can be answered with "no cart" (`id` is null) until a
+        page has been requested, as the website does before it reads the cart. In
+        that case the pages are requested and the cart is asked for again.
+        """
+        raw = await self._call("GET", "/cart/json")
+        for page in _CART_PAGES:
+            if _has_cart(raw):
+                break
+            _LOGGER.debug("No cart for the session, requesting %s first", page)
+            await self._call("GET", page, params={"metadata_only": "1"})
+            raw = await self._call("GET", "/cart/json")
+        cart = Cart.from_api(raw)
         _LOGGER.debug("Cart has %d lines", cart.item_count)
         return cart
 
@@ -265,3 +280,7 @@ class EbagClient:
 
 def _is_signed_in(profile: Profile) -> bool:
     return profile.is_authenticated and profile.user_id is not None
+
+
+def _has_cart(raw: Any) -> bool:
+    return not isinstance(raw, dict) or raw.get("id") is not None

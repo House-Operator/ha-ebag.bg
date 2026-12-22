@@ -43,6 +43,9 @@ export const STYLE = `
   .avatar-lg { width: 48px; height: 48px; border-radius: 50%; object-fit: cover; flex: none; background: var(--ebag-subtle); }
   .dot { display: inline-block; width: 10px; height: 10px; border-radius: 50%; margin-right: 6px; background: var(--ebag-muted); }
   .dot.ok { background: var(--ebag-success); }
+  ul.plain { list-style: none; margin: 0; padding: 0; }
+  ul.plain li { border-top: 1px solid var(--ebag-border); }
+  ul.plain li:first-child { border-top: 0; }
   .dot.bad { background: var(--ebag-danger); }
   .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
   button:focus-visible, input:focus-visible, select:focus-visible, a:focus-visible {
@@ -55,7 +58,6 @@ export const STYLE = `
     .app-bar { grid-column: 1 / -1; }
     .nav { flex-direction: column; overflow: visible; position: sticky; top: var(--ebag-space-4); }
     .nav button { text-align: left; }
-    .grid { grid-template-columns: repeat(4, minmax(0, 1fr)); }
   }
   @media (prefers-reduced-motion: reduce) {
     *, *::before, *::after { transition: none !important; animation: none !important; scroll-behavior: auto !important; }

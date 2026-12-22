@@ -84,7 +84,7 @@ export function navTabs(app) {
     ["overview", "Overview"],
     ["cart", `Cart (${app._account.items.length})`],
     ["scanner", "Scanner"],
-    ["barcodes", `Barcodes (${app._overview.mappings.length}${waiting ? ` · ${waiting} new` : ""})`],
+    ["barcodes", `Barcodes (${app._overview.mappings.length}${waiting ? ` · ${waiting} to map` : ""})`],
   ];
   const nav = el("nav", { class: "nav", aria: { label: "eBag sections" } });
   for (const [id, label] of sections) {

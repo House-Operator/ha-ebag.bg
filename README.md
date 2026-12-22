@@ -88,7 +88,9 @@ browser:
   for the *Barcodes* page.
 - **Add by product ID:** type an ID, check the product, choose the quantity.
 - **Four pages**, chosen in the bar at the top (a column on the left on wide screens):
-  *Overview* (account status, cart value, price history and barcode counts, shortcuts),
+  *Overview* (whether eBag answered at the last check and when the data is from, what
+  needs attention such as unavailable products and unmapped codes, cart value, delivery
+  subscription, price history and barcode counts, the latest order, shortcuts),
   *Cart* (the cart lines), *Scanner* (scan, add by product ID) and *Barcodes*. The Barcodes
   page has its own scanner that only fills in a form and never touches the cart, a *Map a
   barcode* form (barcode plus product ID or a cart line), the codes *waiting to be mapped*

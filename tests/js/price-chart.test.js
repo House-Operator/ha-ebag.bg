@@ -22,7 +22,7 @@ test("a fraction of a cent is not a change", () => {
 });
 
 test("points that are not prices or dates are left out", () => {
-  const rows = withChanges([P("2026-01-01", "x"), P("soon", "1.00"), P("2026-01-02", "2.00"), null === 1 ? null : { d: "2026-01-03" }]);
+  const rows = withChanges([P("2026-01-01", "x"), P("soon", "1.00"), P("2026-01-02", "2.00"), { d: "2026-01-03" }]);
   assert.equal(rows.length, 1);
   assert.deepEqual(withChanges(undefined), []);
 });

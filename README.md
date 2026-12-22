@@ -83,6 +83,15 @@ browser:
   filter (not available, no barcode, dearer or cheaper than last time) with the number of
   lines each would show. They only change what is listed, never the cart; *Clear cart*
   still empties all of it.
+- **Find a product to add:** the same search box also looks for products that are not in the
+  cart (from two letters). The products you bought before are listed at once, from the saved
+  history; then eBag's own search (the one the website uses) adds what else it finds, so a
+  product that was never bought, or a spelling the history does not have, is found too. Each
+  result has an *Add* button that opens the *How many?* sheet; nothing is added until you
+  confirm there. If eBag's search cannot be reached, the products you bought before are still
+  listed, with a note. When a barcode is not mapped, the same search finds the product to map
+  it to (*Map to this*). A price that eBag's search shows for a product you bought before is
+  also added to its price history.
 - **Quantities:** each line has −, +, and a quantity field. Taps are collected, so tapping
   + three times sends one request. Swipe a line to the left to remove all of it; *Undo*
   puts it back. *Remove* does the same, and *Clear cart* empties the cart.

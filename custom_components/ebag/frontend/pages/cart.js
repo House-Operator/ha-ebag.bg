@@ -3,6 +3,8 @@
 import { DEFAULT_VIEW, FILTERS, SORTS, filterCounts, isDefaultView, visibleItems } from "../lib/cart-view.js";
 import { formatQuantity } from "../lib/format.js";
 import { el } from "../components/dom.js";
+import { productFinder } from "../components/product-finder.js";
+import { canSearch, cleanQuery } from "../lib/search.js";
 import { swipeRow } from "../components/swipe-row.js";
 import { trendLine } from "../components/trend.js";
 
@@ -15,13 +17,22 @@ export function cartCard(app) {
   const card = el("section", { class: "card", aria: { label: "Cart" } },
     el("h2", { textContent: `Cart (${items.length})` })
   );
+  // Searching also looks for products to add, which is why the box is there with no lines.
+  const finder = productFinder(app, "cart", {
+    title: "Find a product to add",
+    actionLabel: "Add",
+    onPick: (item) => app._lookupProduct(item.product_id),
+  });
+  if (cleanQuery(view.query) !== app._finder("cart").query) app._findLoad("cart", view.query, 0);
   if (!items.length) {
     card.append(
       el("div", { class: "hint", textContent: "The cart is empty." }),
       el("div", { class: "row" },
         app._button("Scan a product", () => app._showView("scanner"), "primary", true),
         app._button("Add by product ID", () => app._showView("scanner"), "", true)
-      )
+      ),
+      searchOnly(app, view),
+      finder
     );
     return card;
   }
@@ -40,7 +51,7 @@ export function cartCard(app) {
     );
   };
 
-  card.append(toolbar(items, view, refresh), count, list);
+  card.append(toolbar(app, items, view, refresh), count, list, finder);
   refresh();
   card.append(el("div", { class: "row" }, app._button("Clear cart", () => app._clear(), "danger")));
   return card;
@@ -48,7 +59,12 @@ export function cartCard(app) {
 
 function noMatch(app, view, refresh) {
   return el("div", { class: "empty" },
-    el("div", { class: "hint", textContent: "No product in the cart matches." }),
+    el("div", {
+      class: "hint",
+      textContent: canSearch(view.query)
+        ? "No product in the cart matches. Products you can add are listed below."
+        : "No product in the cart matches.",
+    }),
     app._button("Show everything", () => {
       Object.assign(view, DEFAULT_VIEW);
       app._render();
@@ -56,18 +72,38 @@ function noMatch(app, view, refresh) {
   );
 }
 
-function toolbar(items, view, refresh) {
+/* The search box alone, for a cart with nothing in it. */
+function searchOnly(app, view) {
+  const search = el("input", {
+    id: "ebag-cart-search",
+    type: "search",
+    placeholder: "Search for a product to add",
+    value: view.query,
+    autocomplete: "off",
+  });
+  search.addEventListener("input", () => {
+    view.query = search.value;
+    app._findLoad("cart", search.value);
+  });
+  return el("div", { class: "toolbar single" },
+    el("label", { class: "sr-only", htmlFor: "ebag-cart-search", textContent: "Search for a product" }),
+    search
+  );
+}
+
+function toolbar(app, items, view, refresh) {
   const counts = filterCounts(items);
   const search = el("input", {
     id: "ebag-cart-search",
     type: "search",
-    placeholder: "Search by name, product ID or barcode",
+    placeholder: "Search the cart and eBag by name, ID or barcode",
     value: view.query,
     autocomplete: "off",
   });
   search.addEventListener("input", () => {
     view.query = search.value;
     refresh();
+    app._findLoad("cart", search.value);
   });
   const sort = el("select", { id: "ebag-cart-sort" },
     ...SORTS.map((option) => el("option", { value: option.value, textContent: option.label, selected: option.value === view.sort }))

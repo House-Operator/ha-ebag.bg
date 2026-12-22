@@ -495,6 +495,7 @@ async def test_product_lookup(
         "unit_weight_text": "60 г",
         "price_eur": "0.79",
         "available": True,
+        "back_on": None,
         "image_url": "https://ebag.bg/products/images/163422/400/webp",
         "image_id": 163422,
         "price_trend": None,

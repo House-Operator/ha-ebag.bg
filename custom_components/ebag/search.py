@@ -17,6 +17,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
 from .api import EbagClient, EbagError, EbagNotFoundError
+from .api.models import expected_back, is_orderable
 from .barcodes import BarcodeStore
 from .catalog import known_products_page
 from .history import PriceHistory
@@ -74,7 +75,8 @@ def live_hit(raw: Any) -> dict[str, Any] | None:
         "image_id": _positive_int(raw.get("main_image_id")),
         "unit_weight_text": _text(raw.get("unit_weight_text_value_bg")),
         "price_eur": price,
-        "available": raw.get("is_available") is True,
+        "available": is_orderable(raw),
+        "back_on": back.isoformat() if (back := expected_back(raw)) else None,
         "gone": False,
     }
 
@@ -138,6 +140,7 @@ async def async_lookup_id(
             "unit_weight_text": known.unit_weight_text if known else None,
             "price_eur": None,
             "available": False,
+            "back_on": None,
             "gone": True,
         }
     except EbagError as err:
@@ -150,6 +153,7 @@ async def async_lookup_id(
         "unit_weight_text": product.unit_weight_text,
         "price_eur": _price(str(product.price_eur)) if product.price_eur is not None else None,
         "available": product.available,
+        "back_on": product.back_on.isoformat() if product.back_on else None,
         "gone": False,
     }
 
@@ -193,6 +197,7 @@ def merge_results(
             continue
         existing["price_eur"] = hit["price_eur"] or existing["price_eur"]
         existing["available"] = hit["available"]
+        existing["back_on"] = hit["back_on"]
         existing["gone"] = hit["gone"]
         existing["image_id"] = existing["image_id"] or hit["image_id"]
     return list(merged.values())[:limit]

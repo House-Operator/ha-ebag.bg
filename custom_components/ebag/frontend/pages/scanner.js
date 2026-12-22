@@ -2,6 +2,7 @@
  * the unknown-barcode chooser and add by product ID. */
 
 import { formatQuantity, roundQuantity } from "../lib/format.js";
+import { refusalHint, stockText } from "../lib/search.js";
 import { STATE } from "../lib/scan-flow.js";
 import { el } from "../components/dom.js";
 import { productFinder } from "../components/product-finder.js";
@@ -20,7 +21,7 @@ export function addSheet(app) {
   const trend = trendLine(product.price_trend);
   if (trend) info.append(trend);
   if (!product.available) {
-    info.append(el("div", { class: "unavailable", textContent: "Currently not available at eBag" }));
+    info.append(el("div", { class: "unavailable", textContent: stockText(product) }));
   }
   if (inCart) info.append(el("div", { class: "meta", textContent: `Already in the cart: ${formatQuantity(inCart)}` }));
   if (barcode) info.append(el("div", { class: "meta", textContent: `Barcode ${barcode}` }));
@@ -47,7 +48,9 @@ export function addSheet(app) {
     el(
       "div",
       { class: "row" },
-      app._button(busy ? "Adding…" : "Add to cart", () => app._confirmAdd(), "primary"),
+      Object.assign(app._button(busy ? "Adding…" : "Add to cart", () => app._confirmAdd(), "primary"), {
+        disabled: app._working || product.available === false,
+      }),
       // Once the request is on its way to eBag it cannot be taken back.
       app._button("Cancel", () => app._cancelFlow(), "", !busy)
     )
@@ -235,6 +238,7 @@ export function failedCard(app) {
     el("h2", { textContent: adding ? "Could not add the product" : "Could not find the product" }),
     ...(adding && context.product ? [el("div", { class: "name", textContent: `${context.product.product_id} · ${context.product.name}` })] : []),
     el("div", { class: "status error", role: "alert", textContent: context.error.message }),
+    ...(adding && refusalHint(context.error.message) ? [el("div", { class: "hint", textContent: refusalHint(context.error.message) })] : []),
     el("div", { class: "hint", textContent: adding ? "It was not added. Try again asks you to confirm first." : "Nothing was added." }),
     el("div", { class: "row" },
       app._button(adding ? "Try again" : "Scan again", () => app._retryFlow(), "primary", true),

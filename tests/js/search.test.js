@@ -32,3 +32,18 @@ test("a result lists only what is known about it", () => {
   assert.equal(resultMeta({ ...item, orders: 1 }, 2), "5 · 1.86 EUR · 1 кг · bought once · in the cart: 2");
   assert.equal(resultMeta({ product_id: 6, price_eur: null, unit_weight_text: null, bought_before: false }), "6 · not bought before");
 });
+
+import { refusalHint, stockText } from "../../custom_components/ebag/frontend/lib/search.js";
+
+test("a product that is not in stock says so, with the day it is expected when known", () => {
+  assert.equal(stockText({ available: true }), "");
+  assert.equal(stockText({ available: null }), "", "unknown is not said to be out of stock");
+  assert.equal(stockText({ available: false }), "Not in stock right now.");
+  assert.equal(stockText({ available: false, back_on: "2026-12-24" }), "Not in stock right now. Expected back on 2026-12-24.");
+});
+
+test("an HTTP 400 on adding is explained as a likely stock problem, other errors are not", () => {
+  assert.match(refusalHint("eBag request failed: HTTP 400"), /not in stock/);
+  assert.equal(refusalHint("eBag request failed: HTTP 503"), "");
+  assert.equal(refusalHint(undefined), "");
+});

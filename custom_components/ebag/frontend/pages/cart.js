@@ -21,6 +21,7 @@ export function cartCard(app) {
   const finder = productFinder(app, "cart", {
     title: "Find a product to add",
     actionLabel: "Add",
+    blockUnavailable: true,
     onPick: (item) => app._lookupProduct(item.product_id),
   });
   if (cleanQuery(view.query) !== app._finder("cart").query) app._findLoad("cart", view.query, 0);

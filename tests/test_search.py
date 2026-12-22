@@ -13,7 +13,7 @@ from homeassistant.core import HomeAssistant
 from pytest_homeassistant_custom_component.test_util.aiohttp import AiohttpClientMocker
 from pytest_homeassistant_custom_component.typing import WebSocketGenerator
 
-from custom_components.ebag.api import EbagNotFoundError
+from custom_components.ebag.api import EbagNotFoundError, Product
 from custom_components.ebag.barcodes import DATA_BARCODES
 from custom_components.ebag.history import DATA_HISTORY
 from custom_components.ebag.search import (
@@ -73,6 +73,7 @@ def test_a_hit_becomes_a_product_with_a_price_text() -> None:
         "unit_weight_text": "1 кг",
         "price_eur": "1.86",
         "available": True,
+        "back_on": None,
         "gone": False,
     }
 
@@ -456,3 +457,62 @@ async def test_looking_a_product_up_for_adding_says_when_it_is_gone(
     assert reply["success"] is False
     assert "no longer on eBag" in reply["error"]["message"]
     assert hass.data[DATA_HISTORY].product(4618).gone is True
+
+
+# ---- a product that is "available" on the site but not in stock ---------------------------------
+
+COMING_SOON = {
+    "id": 200468,
+    "name_bg": "Шоколад Loacker Napolitaner",
+    "current_price_eur": 2.5,
+    "is_available": True,
+    "available_quantity": 0.0,
+    "expected_supply_date": "2026-12-24",
+}
+
+
+def test_a_product_with_none_in_stock_is_not_orderable_and_says_when_it_is_expected() -> None:
+    hit = live_hit(COMING_SOON)
+
+    assert hit is not None
+    assert (hit["available"], hit["back_on"]) == (False, "2026-12-24")
+
+
+def test_a_product_in_stock_is_orderable_and_has_no_expected_date() -> None:
+    hit = live_hit({**COMING_SOON, "available_quantity": 12.0})
+
+    assert hit is not None
+    assert (hit["available"], hit["back_on"]) == (True, None)
+
+
+def test_a_product_without_a_stock_figure_is_judged_by_its_flag_alone() -> None:
+    raw = {"id": 1, "name_bg": "Хляб", "is_available": True}
+
+    assert live_hit(raw)["available"] is True  # type: ignore[index]
+    assert live_hit({**raw, "is_available": False})["available"] is False  # type: ignore[index]
+
+
+async def test_the_product_page_of_a_product_not_in_stock_says_so(
+    hass: HomeAssistant, client: MagicMock, hass_ws_client: WebSocketGenerator
+) -> None:
+    entry = make_entry()
+    await _setup(hass, entry)
+    client.async_get_product.side_effect = None
+    client.async_get_product.return_value = Product.from_api(
+        {
+            "id": 200468,
+            "name": "Шоколад",
+            "current_price_eur": "2.50",
+            "is_available": True,
+            "available_quantity": 0.0,
+            "expected_supply_date": "2026-12-24",
+        }
+    )
+
+    reply = await _panel_ws(
+        hass,
+        hass_ws_client,
+        {"type": "ebag/product", "entry_id": entry.entry_id, "product_id": 200468},
+    )
+
+    assert (reply["result"]["available"], reply["result"]["back_on"]) == (False, "2026-12-24")

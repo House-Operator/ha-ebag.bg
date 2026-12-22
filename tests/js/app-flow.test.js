@@ -1027,3 +1027,54 @@ test("a product of the chosen order can be mapped to a barcode there", async () 
   await later(40);
   assert.deepEqual(mapsAsked(calls).map((c) => [c.barcode, c.product_id]), [["3800082900567", 1]]);
 });
+
+// ---- products that are not in stock ----------------------------------------------------------
+
+const COMING_SOON = { ...PRODUCT, product_id: 200468, name: "Шоколад Loacker Napolitaner", available: false, back_on: "2026-12-24" };
+
+test("a product that is not in stock shows when it is expected and cannot be added", async () => {
+  const { app, adds } = await mount({ "ebag/product": COMING_SOON });
+  await scan(app);
+  assert.equal(app._flow.state, "awaiting_confirmation");
+  assert.match(text(app), /Not in stock right now\. Expected back on 2026-12-24/);
+  const add = buttonNamed(app, "Add to cart");
+  assert.ok(add.disabled);
+  add.click();
+  app._confirmAdd();
+  await later(30);
+  assert.equal(adds().length, 0, "nothing is sent to eBag for it");
+  assert.equal(app._flow.state, "awaiting_confirmation");
+});
+
+test("a search result that is not in stock cannot be added, but a barcode can still be mapped to it", async () => {
+  const unavailable = { ...FOUND, available: false, back_on: "2026-12-24" };
+  const { app, calls } = await mount(
+    searching({
+      "ebag/search_products": (m) => ({ query: m.query, items: [unavailable], bought: 0, live: Boolean(m.live), live_error: null }),
+      "ebag/lookup_barcode": (m) => ({ barcode: m.barcode, mapping: null }),
+      "ebag/map_barcode": (m) => mapped(m.barcode, m.product_id, "Био"),
+    })
+  );
+  await typeInto(app, "ebag-cart-search", "банани");
+  const find = app.shadowRoot.querySelector(".find");
+  assert.match(find.textContent, /Expected back on 2026-12-24/);
+  const blocked = [...find.querySelectorAll("button")].find((b) => b.textContent === "Not in stock");
+  assert.ok(blocked.disabled);
+  blocked.click();
+  await later(20);
+  assert.equal(calls.filter((c) => c.type === "ebag/product").length, 0);
+  // Mapping a code to it is not adding it to the cart, so it stays possible.
+  await scan(app);
+  await typeInto(app, "ebag-map-search", "банани");
+  assert.ok(!buttonNamed(app, "Map to this").disabled);
+});
+
+test("an add that eBag refuses with HTTP 400 is explained and not retried", async () => {
+  const { app, adds } = await mount({ add_to_cart: () => Promise.reject(new Error("eBag request failed: HTTP 400")) });
+  await scan(app);
+  app._confirmAdd();
+  await later(40);
+  assert.equal(app._flow.state, "failed");
+  assert.match(text(app), /usually means the product is not in stock/);
+  assert.equal(adds().length, 1, "tried once, never again by itself");
+});

@@ -13,7 +13,7 @@ import aiohttp
 import voluptuous as vol
 from aiohttp import web
 from homeassistant.components import frontend, panel_custom, websocket_api
-from homeassistant.components.http import KEY_HASS, HomeAssistantView, StaticPathConfig
+from homeassistant.components.http import KEY_HASS, HomeAssistantView
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
@@ -33,6 +33,8 @@ PANEL_URL_PATH = "ebag-scanner"
 PANEL_ELEMENT = "ebag-scanner"
 STATIC_URL = "/ebag_static"
 FRONTEND_DIR = Path(__file__).parent / "frontend"
+# What the panel may load from its folder. Everything else (the licence, notes) is not served.
+SERVED_SUFFIXES = frozenset({".js", ".css", ".svg"})
 
 WS_OVERVIEW = "ebag/overview"
 WS_RETRY = "ebag/retry"
@@ -51,6 +53,40 @@ _LOGGER = logging.getLogger(__name__)
 
 # The fingerprint the panel was registered with; the open page compares it with its own.
 DATA_ASSETS_VERSION: HassKey[str] = HassKey("ebag_assets_version")
+
+
+class FrontendFilesView(HomeAssistantView):
+    """Serves the panel's scripts and styles.
+
+    Every file is sent with `Cache-Control: no-cache`: the browser keeps a copy but asks
+    whether it is still current (`ETag`) before using it. The panel is made of several
+    modules and only the first carries a version in its address, so without this a phone
+    could run a new entry script with old modules from its cache.
+    """
+
+    url = STATIC_URL + "/{path:.+}"
+    name = "ebag:static"
+    requires_auth = False
+
+    async def get(self, request: web.Request, path: str) -> web.StreamResponse:
+        """Return one file of the panel."""
+        hass = request.app[KEY_HASS]
+        file = await hass.async_add_executor_job(_served_file, path)
+        if file is None:
+            raise web.HTTPNotFound
+        return web.FileResponse(file, headers={"Cache-Control": "no-cache"})
+
+
+def _served_file(path: str) -> Path | None:
+    """The file in the panel's folder that `path` names; None when there is none to serve."""
+    try:
+        file = (FRONTEND_DIR / path).resolve()
+        if file.suffix not in SERVED_SUFFIXES or not file.is_file():
+            return None
+        file.relative_to(FRONTEND_DIR.resolve())  # not outside the folder, whatever `path` says
+    except (ValueError, OSError):
+        return None
+    return file
 
 
 class ProductImageView(HomeAssistantView):
@@ -108,10 +144,8 @@ class ProductImageView(HomeAssistantView):
 
 
 async def async_setup_frontend(hass: HomeAssistant) -> None:
-    """Serve the panel's files and register its websocket command."""
-    await hass.http.async_register_static_paths(
-        [StaticPathConfig(STATIC_URL, str(FRONTEND_DIR), cache_headers=False)]
-    )
+    """Serve the panel's files and register its websocket commands."""
+    hass.http.register_view(FrontendFilesView())
     hass.http.register_view(ProductImageView())
     for command in (
         _ws_overview,
@@ -132,8 +166,9 @@ def _assets_version() -> str:
     cannot do this: it stays the same between updates.
     """
     digest = hashlib.sha256()
-    for path in sorted(FRONTEND_DIR.glob("*.js")):
-        digest.update(path.name.encode())
+    files = (p for p in FRONTEND_DIR.rglob("*") if p.suffix in SERVED_SUFFIXES and p.is_file())
+    for path in sorted(files):
+        digest.update(path.relative_to(FRONTEND_DIR).as_posix().encode())
         digest.update(path.read_bytes())
     return digest.hexdigest()[:12]
 

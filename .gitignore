@@ -10,3 +10,5 @@ __pycache__/
 # Raw captures of eBag traffic contain session cookies and personal data.
 *.har
 tests/data/
+
+node_modules/

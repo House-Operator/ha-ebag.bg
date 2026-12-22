@@ -12,6 +12,7 @@ import { mappedMessage } from "./lib/mappings.js";
 import { STATE, ScanFlow } from "./lib/scan-flow.js";
 import { DEFAULT_VIEW } from "./lib/cart-view.js";
 import { el } from "./components/dom.js";
+import { attachPriceHistory, pricePopover } from "./components/price-popover.js";
 import { appBar, conflictCard, footer, navTabs, staleBanner, statusBar, unavailableCards } from "./components/shell.js";
 import {
   DARK_LEVEL,
@@ -19,6 +20,7 @@ import {
   HINT_AFTER_MS,
   IMAGE_LINK_SECONDS,
   IMAGE_RETRY_MS,
+  PRICE_CACHE_MS,
   QUANTITY_DELAY_MS,
   READ_PAUSE_MS,
   RECHECK_MS,
@@ -77,6 +79,9 @@ export class EbagApp extends HTMLElement {
     this._productDraft = "";
     this._status = null; // {text, kind, action?: {label, run}}
     this._cartUi = { ...DEFAULT_VIEW }; // search, sort and filter of the cart page
+    this._prices = null; // the product whose price history is open: {productId, name, pinned, rect}
+    this._priceCache = new Map(); // product id -> {status, points, error, at}
+    this._priceOff = null; // removes the listeners that close an open price history
     this._view = "overview"; // "overview", "cart", "scanner" or "barcodes"
     this._mapDraft = { barcode: "", product: "" }; // the "map a barcode" form
     this._unknownDrafts = new Map(); // barcode -> product ID typed for it
@@ -98,6 +103,7 @@ export class EbagApp extends HTMLElement {
   set panel(_) {}
 
   disconnectedCallback() {
+    this._removePriceListeners();
     clearTimeout(this._recheckTimer);
     this._stopCamera();
     this._closeNative();
@@ -297,7 +303,12 @@ export class EbagApp extends HTMLElement {
 
   /* The picture with this image id (not a product id: the site answers a product id with a
    * grey placeholder). Without an image id the box stays empty. */
-  _thumb(imageId) {
+  _thumb(imageId, product = null) {
+    const box = this._picture(imageId);
+    return product ? attachPriceHistory(this, box, product) : box;
+  }
+
+  _picture(imageId) {
     const box = el("div", { class: "thumb" });
     if (!imageId) return box;
     const show = (entry) => {
@@ -636,6 +647,87 @@ export class EbagApp extends HTMLElement {
     };
     if (delay) state.timer = setTimeout(run, delay);
     else run();
+  }
+
+  // ---- price history of a product ----------------------------------------
+
+  _priceEntry(productId) {
+    return this._priceCache.get(productId) ?? null;
+  }
+
+  /* Reads the prices of a product (kept for a short while), then draws what is open. */
+  async _loadPrices(productId, force = false) {
+    const entry = this._priceCache.get(productId);
+    if (!force && entry && (entry.status === "loading" || Date.now() - entry.at < PRICE_CACHE_MS)) return;
+    this._priceCache.set(productId, { status: "loading", points: [], error: null, at: Date.now() });
+    try {
+      const answer = await this._ws("ebag/price_history", { product_id: productId });
+      this._priceCache.set(productId, { status: "ok", points: answer.points ?? [], error: null, at: Date.now() });
+    } catch (err) {
+      this._priceCache.set(productId, { status: "error", points: [], error: err.message || String(err), at: Date.now() });
+    }
+    if (this._prices?.productId === productId) this._render();
+  }
+
+  /* Opens the history of a product. `pinned` is a dialog that stays until closed; otherwise
+   * it is a popover for as long as the pointer is over the picture or the popover. */
+  _showPrices(product, { pinned, anchor }) {
+    const open = this._prices;
+    if (open && open.productId === product.productId && open.pinned && pinned) {
+      this._closePrices();
+      return;
+    }
+    if (open && open.productId === product.productId && open.pinned && !pinned) return;
+    this._removePriceListeners();
+    this._prices = {
+      productId: product.productId,
+      name: product.name,
+      pinned,
+      rect: anchor.getBoundingClientRect(),
+    };
+    this._addPriceListeners();
+    this._loadPrices(product.productId);
+    this._render();
+    if (pinned) this.shadowRoot.getElementById("ebag-price-close")?.focus();
+  }
+
+  _closePrices() {
+    const open = this._prices;
+    if (!open) return;
+    this._removePriceListeners();
+    this._prices = null;
+    this._render();
+    if (open.pinned) {
+      // Back to where the person was.
+      this.shadowRoot.querySelector(`[data-price-product="${open.productId}"]`)?.focus?.({ preventScroll: true });
+    }
+  }
+
+  _addPriceListeners() {
+    const inside = (event) =>
+      event.composedPath().some((node) => node.classList?.contains("price-pop") || node.dataset?.priceProduct === String(this._prices?.productId));
+    const move = (event) => {
+      if (this._prices && !this._prices.pinned && !inside(event)) this._closePrices();
+    };
+    const key = (event) => {
+      if (event.key === "Escape" && this._prices) this._closePrices();
+    };
+    const scroll = () => {
+      if (this._prices && !this._prices.pinned) this._closePrices();
+    };
+    document.addEventListener("pointermove", move);
+    document.addEventListener("keydown", key);
+    document.addEventListener("scroll", scroll, true);
+    this._priceOff = () => {
+      document.removeEventListener("pointermove", move);
+      document.removeEventListener("keydown", key);
+      document.removeEventListener("scroll", scroll, true);
+    };
+  }
+
+  _removePriceListeners() {
+    this._priceOff?.();
+    this._priceOff = null;
   }
 
   /* Maps a barcode to a product. A barcode that belongs to another product is not
@@ -1218,6 +1310,8 @@ export class EbagApp extends HTMLElement {
       el("div", { class: "shell" }, appBar(this), navTabs(this), el("main", { class: "page" }, ...notices, ...page)),
       footer(this)
     );
+    const prices = pricePopover(this);
+    if (prices) root.append(prices);
     // Moving a video element in the DOM pauses it.
     keepVideo?.play().catch(() => {});
     this._restoreFocus(focus);

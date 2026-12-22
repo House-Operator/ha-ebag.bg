@@ -18,6 +18,7 @@ export const STYLE = `
     --ebag-radius: 12px; --ebag-radius-sm: 8px;
     --ebag-shadow: var(--ha-card-box-shadow, 0 1px 3px rgba(0,0,0,.2));
     --ebag-touch: 44px;
+    --ebag-up: #dc3c3d; --ebag-down: #0aac23; /* a price that rose, a price that fell */
     display: block; padding: var(--ebag-space-4); color: var(--ebag-text);
     font-family: var(--paper-font-body1_-_font-family, var(--ha-font-family-body, sans-serif));
     box-sizing: border-box;
@@ -139,5 +140,48 @@ export const STYLE = `
   .trend.same { color: var(--ebag-muted); font-weight: 400; }
   .item .code { font-family: monospace; }
   input.qty { flex: 0 1 80px; min-width: 60px; text-align: center; }
+  .thumb.has-prices { cursor: pointer; }
+  .thumb.has-prices:hover, .thumb.has-prices:focus-visible { outline: 2px solid var(--ebag-accent); outline-offset: 1px; }
+  .price-backdrop { position: fixed; inset: 0; z-index: 20; background: rgba(0,0,0,.45); display: flex;
+    align-items: center; justify-content: center; padding: var(--ebag-space-3); }
+  .price-pop { background: var(--ebag-surface); color: var(--ebag-text); border-radius: var(--ebag-radius);
+    box-shadow: 0 6px 24px rgba(0,0,0,.35); padding: var(--ebag-space-3); box-sizing: border-box;
+    width: min(380px, 100%); max-height: min(560px, 100%); overflow: auto; }
+  .price-pop.hover { position: fixed; z-index: 20; width: min(340px, calc(100vw - 16px)); max-height: 420px; }
+  .price-head { display: flex; align-items: center; gap: var(--ebag-space-2); }
+  .price-head h2 { flex: 1; margin: 0 0 var(--ebag-space-1); font-size: 16px; overflow-wrap: anywhere; }
+  @media (max-width: 600px) {
+    .price-backdrop { align-items: flex-end; padding: 0; }
+    .price-pop.pinned { width: 100%; border-radius: var(--ebag-radius) var(--ebag-radius) 0 0; max-height: 85vh; }
+  }
+  .price-now .big { font-size: 22px; font-weight: 600; }
+  .price-plot-wrap { touch-action: pan-y; -webkit-user-select: none; user-select: none; margin: var(--ebag-space-2) 0 0; }
+  .price-plot { width: 100%; height: auto; display: block; overflow: visible; }
+  .price-plot .grid { stroke: var(--ebag-border); stroke-width: 1; }
+  .price-plot .axis { stroke: var(--ebag-muted); stroke-width: 1; opacity: .6; }
+  .price-plot .tick { fill: var(--ebag-muted); font-size: 10px; }
+  .price-plot .seg { stroke-width: 2; stroke-linecap: round; fill: none; }
+  .price-plot .seg.higher { stroke: var(--ebag-up); }
+  .price-plot .seg.lower { stroke: var(--ebag-down); }
+  .price-plot .seg.same, .price-plot .seg.first { stroke: var(--ebag-muted); }
+  .price-plot .mark { stroke: var(--ebag-surface); stroke-width: 2; stroke-linejoin: round; paint-order: stroke; }
+  .price-plot .mark.higher { fill: var(--ebag-up); }
+  .price-plot .mark.lower { fill: var(--ebag-down); }
+  .price-plot .mark.same, .price-plot .mark.first { fill: var(--ebag-muted); }
+  .price-plot .cross { stroke: var(--ebag-muted); stroke-width: 1; stroke-dasharray: 3 3; }
+  .price-plot-wrap:focus-visible { outline: 3px solid var(--ebag-accent); outline-offset: 2px; }
+  .price-readout { min-height: 2.6em; margin: var(--ebag-space-1) 0; font-size: 14px; font-weight: 500; overflow-wrap: anywhere; }
+  .legend { display: flex; flex-wrap: wrap; gap: var(--ebag-space-1) var(--ebag-space-3); font-size: 12px; color: var(--ebag-muted); }
+  .legend-item { display: inline-flex; align-items: center; gap: 4px; }
+  .key { font-size: 12px; }
+  .key.higher { color: var(--ebag-up); }
+  .key.lower { color: var(--ebag-down); }
+  .key.same, .key.first { color: var(--ebag-muted); }
+  details.price-list { margin-top: var(--ebag-space-2); }
+  details.price-list summary { cursor: pointer; font-size: 13px; color: var(--ebag-muted); min-height: var(--ebag-touch); display: flex; align-items: center; }
+  .table-wrap { overflow-x: auto; max-height: 240px; overflow-y: auto; }
+  .price-table { border-collapse: collapse; width: 100%; font-size: 13px; }
+  .price-table th, .price-table td { text-align: left; padding: 4px 8px 4px 0; border-top: 1px solid var(--ebag-border); vertical-align: top; }
+  .price-table th { font-weight: 600; color: var(--ebag-muted); position: sticky; top: 0; background: var(--ebag-surface); }
   button:disabled, input:disabled, select:disabled { opacity: .5; }
 `;

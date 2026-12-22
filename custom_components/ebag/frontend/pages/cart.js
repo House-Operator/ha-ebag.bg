@@ -133,5 +133,5 @@ export function cartLine(app, item) {
       app._button(item.barcode ? "Add code" : "Scan code", () => app._scanFor(item, "scanner"))
     )
   );
-  return el("div", { class: "item" }, app._thumb(item.image_id), info);
+  return el("div", { class: "item" }, app._thumb(item.image_id, { productId: item.product_id, name: item.name }), info);
 }

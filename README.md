@@ -190,6 +190,14 @@ price always comes from eBag; the history is only what it is compared with.
   This runs in the background after the orders, the most bought products first, and
   continues where it stopped; a product the site no longer has is not asked for again. The
   response of `ebag.import_orders` counts the product pages and pictures too.
+- **Price history chart:** hover a product's picture (a mouse), or tap it (a phone or tablet),
+  or press Enter on it, in the cart, the *How many?* sheet, the Barcodes lists. A popover (or,
+  after a click or tap, a dialog) shows a line of the price over time. It uses every price
+  known for the product, from the orders of all accounts and the prices seen at eBag. The line
+  is **red where the price rose** and **green where it fell**; rises and falls also have their
+  own shapes (▲ ▼) and words, so colour is not the only sign. Move the pointer or finger
+  along the line, or use the arrow keys, to read each price; *All prices as a list* has them
+  all with the change from the one before.
 - **Mapping what you bought:** the panel's *Barcodes* page lists these products, each once,
   without a barcode first, with search (name, product ID, barcode), the prices paid and the
   description. Type a barcode or tap *Scan code* for a product to map it; nothing is mapped

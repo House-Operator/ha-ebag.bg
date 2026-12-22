@@ -39,7 +39,7 @@ export function addSheet(app) {
     app._setAddQuantity(String(Math.max(1, roundQuantity(current + delta))), { render: true });
   };
   card.append(
-    el("div", { class: "item" }, app._thumb(product.image_id), info),
+    el("div", { class: "item" }, app._thumb(product.image_id, { productId: product.product_id, name: product.name }), info),
     el("h2", { textContent: "How many?" }),
     el("div", { class: "row stepper" }, app._button("−", step(-1), "", !busy), input, app._button("+", step(1), "", !busy)),
     ...(error ? [el("div", { class: "status error", role: "alert", textContent: error.message })] : []),

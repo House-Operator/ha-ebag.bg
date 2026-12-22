@@ -13,3 +13,4 @@ export const SWIPE_START_PX = 8; // how far a finger moves before it is a swipe 
 export const IMAGE_LINK_SECONDS = 3600; // how long a signed picture link works
 export const IMAGE_RETRY_MS = 30000; // wait this long before asking for a picture that failed again
 export const RECHECK_MS = 15000; // how often to look again while an account is not available
+export const PRICE_CACHE_MS = 30000; // how long the prices of a product are kept before they are read again

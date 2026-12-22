@@ -100,7 +100,7 @@ export function unmappedItemsCard(app) {
   const card = el("div", { class: "card" }, el("h2", { textContent: "Cart items without a barcode" }));
   for (const item of items) {
     card.append(el("div", { class: "item" },
-      app._thumb(item.image_id),
+      app._thumb(item.image_id, { productId: item.product_id, name: item.name }),
       el("div", { class: "info" },
         el("div", { class: "name", textContent: item.name }),
         el("div", { class: "meta", textContent: `Product ${item.product_id}` })
@@ -200,7 +200,7 @@ function mappingRow(app, m, counts) {
       )
     );
   }
-  return el("div", { class: "item" }, app._thumb(m.image_id ?? null), info);
+  return el("div", { class: "item" }, app._thumb(m.image_id ?? null, { productId: m.product_id, name: m.name }), info);
 }
 
 /* Everything that is mapped: search, filter, edit and remove. Search and filter update the

@@ -66,7 +66,17 @@ def test_cart_with_items() -> None:
     cart = Cart.from_api(load_fixture("cart_filled.json"))
 
     assert cart.item_count == 3
-    assert cart.total_eur == Decimal("12.50")
+    assert cart.total_eur == Decimal("6.76")
+    salad, cola, mushrooms = cart.items
+    assert salad.name == "Салата Кенар Руска с Шунка"
+    assert salad.unit_weight_text == "400 г"
+    assert (cola.quantity, cola.unit_price_eur, cola.line_total_eur) == (
+        2.0,
+        Decimal("1.39"),
+        Decimal("2.78"),
+    )
+    assert mushrooms.name == "Champignons in plate"  # falls back to the English name
+    assert mushrooms.available is False
 
 
 def test_empty_cart_has_no_total() -> None:
@@ -79,3 +89,9 @@ def test_empty_cart_has_no_total() -> None:
 def test_cart_requires_items() -> None:
     with pytest.raises(EbagParseError):
         Cart.from_api({"id": 1})
+
+
+@pytest.mark.parametrize("item", [None, {}, {"product": {}}, {"product": {"id": True}}])
+def test_cart_item_requires_a_product_id(item: object) -> None:
+    with pytest.raises(EbagParseError):
+        Cart.from_api({"items": [item]})

@@ -53,6 +53,11 @@ class EbagDataUpdateCoordinator(DataUpdateCoordinator[EbagData]):
         )
         self._client = client
 
+    @property
+    def client(self) -> EbagClient:
+        """The client of this account, used by the cart services."""
+        return self._client
+
     async def _async_update_data(self) -> EbagData:
         try:
             profile = await self._client.async_get_profile()

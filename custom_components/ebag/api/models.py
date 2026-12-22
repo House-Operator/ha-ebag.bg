@@ -96,11 +96,53 @@ class OrderSummary:
 
 
 @dataclass(frozen=True, slots=True)
+class CartItem:
+    """One line of the cart."""
+
+    product_id: int
+    name: str
+    quantity: float
+    unit_price_eur: Decimal | None
+    available: bool
+    unit_weight_text: str | None
+
+    @property
+    def line_total_eur(self) -> Decimal | None:
+        """Unit price times quantity, or None without a price."""
+        if self.unit_price_eur is None:
+            return None
+        return (self.unit_price_eur * Decimal(str(self.quantity))).quantize(Decimal("0.01"))
+
+    @classmethod
+    def from_api(cls, raw: Any) -> CartItem:
+        """Build from one element of the cart's `items` list."""
+        item = _as_dict(raw, "Cart item")
+        product = _as_dict(item.get("product"), "Cart item 'product'")
+        product_id = product.get("id")
+        if not isinstance(product_id, int) or isinstance(product_id, bool):
+            raise EbagParseError("Cart item has no product id")
+        quantity = item.get("quantity")
+        return cls(
+            product_id=product_id,
+            name=_text(product.get("name")) or _text(product.get("name_en")) or str(product_id),
+            quantity=float(quantity) if isinstance(quantity, int | float) else 0.0,
+            unit_price_eur=_amount(item.get("price_eur")),
+            available=item.get("available") is True,
+            unit_weight_text=_text(product.get("unit_weight_text")),
+        )
+
+
+@dataclass(frozen=True, slots=True)
 class Cart:
     """The current shopping cart, from `/cart/json`."""
 
-    item_count: int
+    items: tuple[CartItem, ...]
     total_eur: Decimal | None
+
+    @property
+    def item_count(self) -> int:
+        """Number of lines in the cart."""
+        return len(self.items)
 
     @classmethod
     def from_api(cls, raw: Any) -> Cart:
@@ -111,4 +153,4 @@ class Cart:
             raise EbagParseError("Cart has no 'items' list")
         totals = cart.get("totals_and_savings")
         total = _amount(totals.get("total_eur")) if isinstance(totals, dict) else None
-        return cls(item_count=len(items), total_eur=total)
+        return cls(items=tuple(CartItem.from_api(item) for item in items), total_eur=total)

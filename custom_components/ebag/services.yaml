@@ -1,0 +1,58 @@
+add_to_cart:
+  target:
+    device:
+      integration: ebag
+  fields:
+    product_id:
+      required: true
+      example: 4618
+      selector:
+        number:
+          min: 1
+          mode: box
+    quantity:
+      default: 1
+      selector:
+        number:
+          min: 0.1
+          step: any
+          mode: box
+
+set_cart_quantity:
+  target:
+    device:
+      integration: ebag
+  fields:
+    product_id:
+      required: true
+      example: 4618
+      selector:
+        number:
+          min: 1
+          mode: box
+    quantity:
+      required: true
+      example: 2
+      selector:
+        number:
+          min: 0.1
+          step: any
+          mode: box
+
+remove_from_cart:
+  target:
+    device:
+      integration: ebag
+  fields:
+    product_id:
+      required: true
+      example: 4618
+      selector:
+        number:
+          min: 1
+          mode: box
+
+clear_cart:
+  target:
+    device:
+      integration: ebag

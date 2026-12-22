@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Callable, Iterator
+from decimal import Decimal
 from pathlib import Path
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, PropertyMock, patch
@@ -50,6 +51,8 @@ class FakeEbag:
         self.otp_secret: str | None = None
         self.orders_status = 200
         self.cart_body: str | None = None
+        self.cart = load_fixture("cart_filled.json")
+        self.posts: list[tuple[str, dict[str, str]]] = []
         self._issued = 0
 
     def expire_sessions(self) -> None:
@@ -66,6 +69,8 @@ class FakeEbag:
         app.router.add_get("/user/json", self._user)
         app.router.add_get("/orders/list/json", self._orders)
         app.router.add_get("/cart/json", self._cart)
+        for action in ("add", "update", "remove", "clear"):
+            app.router.add_post(f"/cart/{action}", self._change_cart)
         return app
 
     async def _home(self, request: web.Request) -> web.Response:
@@ -105,8 +110,46 @@ class FakeEbag:
     async def _cart(self, request: web.Request) -> web.Response:
         if self.cart_body is not None:
             return web.Response(text=self.cart_body, content_type="application/json")
-        name = "cart_filled.json" if self.is_signed_in(request) else "cart_empty.json"
-        return web.json_response(load_fixture(name))
+        if not self.is_signed_in(request):
+            return web.json_response(load_fixture("cart_empty.json"))
+        return web.json_response(self._cart_with_total())
+
+    def _cart_with_total(self) -> dict[str, Any]:
+        total = sum(
+            Decimal(i["price_eur"]) * Decimal(str(i["quantity"])) for i in self.cart["items"]
+        )
+        self.cart["totals_and_savings"]["total_eur"] = str(total)
+        return self.cart
+
+    async def _change_cart(self, request: web.Request) -> web.Response:
+        if not self.is_signed_in(request) or request.headers.get(
+            "X-CSRFToken"
+        ) != request.cookies.get("csrftoken"):
+            return web.json_response({"detail": "forbidden"}, status=403)
+        form = {k: str(v) for k, v in (await request.post()).items()}
+        action = request.path.rsplit("/", 1)[1]
+        self.posts.append((action, form))
+        items = self.cart["items"]
+        if action == "clear":
+            items.clear()
+            return web.Response(status=200)  # empty body
+        product_id, quantity = int(form["product_id"]), float(form["quantity"])
+        line = next((i for i in items if i["product"]["id"] == product_id), None)
+        if action == "remove":
+            items[:] = [i for i in items if i is not line]
+        elif line is not None:
+            line["quantity"] = line["quantity"] + quantity if action == "add" else quantity
+        elif action == "add":
+            items.append(
+                {
+                    "id": 100 + product_id,
+                    "product": {"id": product_id, "name": f"Product {product_id}"},
+                    "quantity": quantity,
+                    "price_eur": "3.00",
+                    "available": True,
+                }
+            )
+        return web.json_response({"cart_id": self.cart["id"], "product_id": product_id})
 
 
 @pytest.fixture
@@ -161,9 +204,8 @@ def mock_entry() -> MockConfigEntry:
     return make_entry()
 
 
-@pytest.fixture
-def client() -> Iterator[MagicMock]:
-    """Replace `EbagClient` with a mock whose methods return the fixture data."""
+def make_client_mock() -> MagicMock:
+    """A stand-in for `EbagClient` whose reads return the fixture data."""
     instance = MagicMock()
     instance.async_login = AsyncMock(return_value="session-new")
     instance.async_get_profile = AsyncMock(return_value=make_profile())
@@ -173,7 +215,21 @@ def client() -> Iterator[MagicMock]:
     instance.async_get_cart = AsyncMock(
         return_value=Cart.from_api(load_fixture("cart_filled.json"))
     )
+    for method in (
+        "async_add_to_cart",
+        "async_set_cart_quantity",
+        "async_remove_from_cart",
+        "async_clear_cart",
+    ):
+        setattr(instance, method, AsyncMock())
     type(instance).session_id = PropertyMock(return_value="session-new")
+    return instance
+
+
+@pytest.fixture
+def client() -> Iterator[MagicMock]:
+    """Replace `EbagClient` with a mock whose methods return the fixture data."""
+    instance = make_client_mock()
     with (
         patch("custom_components.ebag.EbagClient", return_value=instance) as in_init,
         patch("custom_components.ebag.config_flow.EbagClient", return_value=instance),

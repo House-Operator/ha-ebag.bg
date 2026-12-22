@@ -5,12 +5,23 @@ from __future__ import annotations
 from aiohttp import CookieJar
 from homeassistant.const import CONF_EMAIL, CONF_PASSWORD
 from homeassistant.core import HomeAssistant
+from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers.aiohttp_client import async_create_clientsession
+from homeassistant.helpers.typing import ConfigType
 
 from .api import Credentials, EbagClient
-from .const import CONF_OTP_SECRET, CONF_SESSION_ID, PLATFORMS
+from .const import CONF_OTP_SECRET, CONF_SESSION_ID, DOMAIN, PLATFORMS
 from .coordinator import EbagConfigEntry, EbagDataUpdateCoordinator
+from .services import async_register_services
 from .session_store import ConfigEntrySessionStore
+
+CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
+
+
+async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
+    """Register the cart services once for all accounts."""
+    async_register_services(hass)
+    return True
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: EbagConfigEntry) -> bool:

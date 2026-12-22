@@ -298,9 +298,10 @@ def _order_line(raw: Any, shipping_date: date | None) -> OrderLine | None:
         unit_weight_text=_text(live.get("unit_weight_text")),
         quantity=quantity,
         total_eur=total.quantize(CENT, ROUND_HALF_UP),
-        unit_price_eur=(total / quantity).quantize(UNIT_PRICE, ROUND_HALF_UP),
+        unit_price_eur=_unit_price_eur(raw, "price", shipping_date, quantity)
+        or (total / quantity).quantize(UNIT_PRICE, ROUND_HALF_UP),
         regular_unit_price_eur=(
-            (regular / quantity).quantize(UNIT_PRICE, ROUND_HALF_UP)
+            _unit_price_eur(raw, "regular_price", shipping_date, quantity)
             if regular is not None
             else None
         ),
@@ -330,6 +331,33 @@ def _line_total_eur(raw: dict[str, Any], field: str, shipping_date: date | None)
     if bgn is not None and shipping_date is not None and shipping_date < EURO_SINCE:
         return bgn / BGN_PER_EUR
     return eur if eur is not None else (bgn / BGN_PER_EUR if bgn is not None else None)
+
+
+def _unit_price_eur(
+    raw: dict[str, Any], field: str, shipping_date: date | None, quantity: Decimal
+) -> Decimal | None:
+    """The shop's price of one unit (one piece, or one kilo), in euro.
+
+    A line's price is the whole line: for a weighed product the price of the weight that was
+    picked, rounded to the cent. Dividing it by the weight gives the shop's price plus a
+    little noise (2.79 lev a kilo comes out as 5.4928 or 5.5020 depending on the weight). The
+    shop's prices are whole cents in the currency of the day, so the quotient is rounded to
+    the cent in that currency: the lev before 2026 (then converted at the fixed rate), the
+    euro since. Every order that bought the product at one price then gives one figure.
+    """
+    eur = _amount(raw.get(f"{field}_eur"))
+    bgn = _amount(raw.get(field))
+    if bgn is not None and shipping_date is not None and shipping_date < EURO_SINCE:
+        return ((bgn / quantity).quantize(CENT, ROUND_HALF_UP) / BGN_PER_EUR).quantize(
+            UNIT_PRICE, ROUND_HALF_UP
+        )
+    if eur is not None:
+        return (eur / quantity).quantize(CENT, ROUND_HALF_UP).quantize(UNIT_PRICE)
+    if bgn is not None:
+        return ((bgn / quantity).quantize(CENT, ROUND_HALF_UP) / BGN_PER_EUR).quantize(
+            UNIT_PRICE, ROUND_HALF_UP
+        )
+    return None
 
 
 def _image_id(product: dict[str, Any]) -> int | None:

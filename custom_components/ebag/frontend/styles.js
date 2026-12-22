@@ -149,13 +149,20 @@ export const STYLE = `
     align-items: center; justify-content: center; padding: var(--ebag-space-3); }
   .price-pop { background: var(--ebag-surface); color: var(--ebag-text); border-radius: var(--ebag-radius);
     box-shadow: 0 6px 24px rgba(0,0,0,.35); padding: var(--ebag-space-3); box-sizing: border-box;
-    width: min(380px, 100%); max-height: min(560px, 100%); overflow: auto; }
+    width: min(380px, 100%); max-height: min(560px, 100%); overflow: auto;
+    resize: both; min-width: min(280px, 100%); min-height: 200px; }
   .price-pop.hover { position: fixed; z-index: 20; width: min(340px, calc(100vw - 16px)); max-height: 420px; }
+  .price-pop.sized { width: min(var(--pop-w), 100%); height: min(var(--pop-h), 100%); max-width: calc(100vw - 16px);
+    max-height: calc(100vh - 16px); }
+  .price-pop.hover.sized { width: min(var(--pop-w), calc(100vw - 16px)); height: min(var(--pop-h), calc(100vh - 16px));
+    max-height: calc(100vh - 16px); }
   .price-head { display: flex; align-items: center; gap: var(--ebag-space-2); }
   .price-head h2 { flex: 1; margin: 0 0 var(--ebag-space-1); font-size: 16px; overflow-wrap: anywhere; }
   @media (max-width: 600px) {
     .price-backdrop { align-items: flex-end; padding: 0; }
-    .price-pop.pinned { width: 100%; border-radius: var(--ebag-radius) var(--ebag-radius) 0 0; max-height: 85vh; }
+    .price-pop.pinned { width: 100%; max-width: 100%; border-radius: var(--ebag-radius) var(--ebag-radius) 0 0;
+      max-height: 85vh; resize: none; }
+    .price-pop.pinned.sized { width: 100%; height: min(var(--pop-h), 92vh); max-height: 92vh; }
   }
   .price-now .big { font-size: 22px; font-weight: 600; }
   .price-plot-wrap { touch-action: pan-y; -webkit-user-select: none; user-select: none; margin: var(--ebag-space-2) 0 0; }

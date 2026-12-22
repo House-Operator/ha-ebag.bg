@@ -71,7 +71,7 @@ def test_a_line_price_is_the_price_of_the_whole_line() -> None:
     assert by_id[4618].total_eur == Decimal("3.58")
     assert by_id[4618].unit_price_eur == Decimal("1.7900")
     # A weighed product: 0.665 (kg) for 8.17 is 12.2857 a kilo.
-    assert by_id[7].unit_price_eur == Decimal("12.2857")
+    assert by_id[7].unit_price_eur == Decimal("12.2900")
     # The lines add up to the order's final amount, which is how a wrong reading shows.
     assert detail.lines_total_eur == detail.final_amount_eur == Decimal("45.10")
 
@@ -89,7 +89,7 @@ def test_a_discounted_line_keeps_the_regular_price() -> None:
     by_id = {line.product_id: line for line in _detail().lines}
 
     assert by_id[7].was_discounted
-    assert by_id[7].regular_unit_price_eur == Decimal("14.7368")
+    assert by_id[7].regular_unit_price_eur == Decimal("14.7400")
     assert not by_id[4618].was_discounted
 
 

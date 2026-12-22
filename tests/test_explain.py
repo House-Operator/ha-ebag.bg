@@ -67,16 +67,16 @@ def test_a_price_before_the_euro_is_explained_from_the_lev() -> None:
 
     assert "4.78 / 1.95583" in shown["method"]
     assert "0.870" in shown["method"]
-    # 4.78 lev for 0.870 kg: 5.4943 lev a kilo, 2.8092 euro a kilo.
-    assert shown["unit_price_eur"] == "2.8092"
-    assert shown["unit_price_in_lev"] == "5.4943"
+    # 4.78 lev for 0.870 kg: 5.4943, which is the shop's 5.49 lev a kilo.
+    assert shown["unit_price_eur"] == "2.8070"
+    assert shown["unit_price_in_lev"] == "5.4900"
 
 
 def test_a_price_since_the_euro_is_explained_from_the_euro() -> None:
     shown = explain_line(_line(date(2026, 3, 1)), date(2026, 3, 1))
 
     assert "price in euro 2.44" in shown["method"]
-    assert shown["unit_price_eur"] == "2.8046"
+    assert shown["unit_price_eur"] == "2.8000"
     assert shown["unit_price_in_lev"] is None
 
 
@@ -128,8 +128,8 @@ async def test_the_action_shows_the_line_and_what_the_history_recorded(
     (account,) = reply["accounts"].values()
     (order,) = account
     assert order["lines"][0]["sent_by_the_site"]["price"] == "4.78"
-    assert order["lines"][0]["unit_price_eur"] == "2.8092"
-    assert order["recorded_in_the_history"][0]["p"] == "2.8092"
+    assert order["lines"][0]["unit_price_eur"] == "2.8070"
+    assert order["recorded_in_the_history"][0]["p"] == "2.8070"
     assert order["lines_add_up_to_eur"] == str(detail.lines_total_eur.quantize(Decimal("0.01")))
 
 

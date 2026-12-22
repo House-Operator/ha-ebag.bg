@@ -754,6 +754,39 @@ test("a tap on the picture opens the history in a dialog with the prices as a li
   assert.match(popover(app).textContent, /Cheaper than before/, "a legend");
 });
 
+test("the dialog has a Bigger button that makes it larger, and Smaller that gives it back", async () => {
+  const { app, thumb } = await mountPrices();
+  app._setPriceSize(null);
+  thumb().click();
+  await later(30);
+  const size = () => app.shadowRoot.getElementById("ebag-price-size");
+  assert.equal(size().textContent, "Bigger");
+  assert.ok(!popover(app).classList.contains("sized"));
+  size().focus(); // a click with a keyboard or a mouse puts the focus on the button
+  size().click();
+  await later(10);
+  assert.equal(size().textContent, "Smaller");
+  assert.ok(popover(app).classList.contains("sized"));
+  assert.match(popover(app).style.getPropertyValue("--pop-w"), /^\d+px$/);
+  assert.ok(app._priceSize.w > 380, "the size is remembered for the next time");
+  assert.equal(app.shadowRoot.activeElement?.id, "ebag-price-size", "focus stays on the button");
+  size().click();
+  await later(10);
+  assert.equal(size().textContent, "Bigger");
+  assert.equal(app._priceSize, null);
+  assert.ok(!popover(app).classList.contains("sized"));
+});
+
+test("a size the person chose is used again when another history is opened", async () => {
+  const { app, thumb } = await mountPrices();
+  app._setPriceSize({ w: 520, h: 640 });
+  thumb().click();
+  await later(30);
+  assert.equal(popover(app).style.getPropertyValue("--pop-w"), "520px");
+  assert.equal(popover(app).style.getPropertyValue("--pop-h"), "640px");
+  app._setPriceSize(null);
+});
+
 test("the line is drawn in a colour class per direction and the markers differ in shape", async () => {
   const { app, thumb } = await mountPrices();
   thumb().click();

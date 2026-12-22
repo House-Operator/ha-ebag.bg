@@ -165,6 +165,10 @@ class PriceHistory:
         # amount, "products": {product id: quantity}}. Orders read before this was kept have
         # none until they are read again.
         self._order_lines: dict[str, dict[str, Any]] = {}
+        # Orders whose prices were worked out the current way (see `_unit_price_eur`). The
+        # others are read again and their prices replaced.
+        self._priced: set[str] = set()
+        self._repriced_now: set[tuple[int, date]] = set()
         self._products: dict[int, KnownProduct] = {}
         self._points: dict[int, list[PricePoint]] = {}
         self.complete = False  # every page of the order list was read once
@@ -174,6 +178,7 @@ class PriceHistory:
         data = await self._store.async_load() or {}
         self.complete = bool(data.get("complete"))
         self._orders = {key: date.fromisoformat(day) for key, day in data.get("orders", {}).items()}
+        self._priced = set(data.get("priced", []))
         self._order_lines = {
             key: {
                 "id": lines.get("id"),
@@ -208,13 +213,14 @@ class PriceHistory:
         return key is not None and key in self._orders
 
     def has_lines(self, key: str | None) -> bool:
-        """Whether an order was read together with which products it had."""
-        return key is not None and key in self._order_lines
+        """Whether an order was read in full: its products kept and its prices worked out the
+        current way. An order that was not is read again."""
+        return key is not None and key in self._order_lines and key in self._priced
 
     @property
     def unlinked_count(self) -> int:
         """How many read orders do not yet have their products kept (they are read again)."""
-        return sum(1 for key in self._orders if key not in self._order_lines)
+        return sum(1 for key in self._orders if not self.has_lines(key))
 
     def note_order_id(self, key: str, order_id: str | None) -> bool:
         """Keep the site's id of an order as last seen; True when it changed."""
@@ -349,7 +355,11 @@ class PriceHistory:
             return False
         self._link_order(key, detail, order_id)
         if key in self._orders:
+            if key not in self._priced:
+                self._reprice(detail)
+                self._priced.add(key)
             return False
+        self._priced.add(key)
         day = detail.shipping_date
         self._orders[key] = day
         for line in detail.lines:
@@ -364,6 +374,27 @@ class PriceHistory:
                 ),
             )
         return True
+
+    def _reprice(self, detail: OrderDetail) -> None:
+        """Replace the prices an order gave before with the ones worked out now."""
+        day = detail.shipping_date
+        if day is None:
+            return
+        for line in detail.lines:
+            points = self._points.setdefault(line.product_id, [])
+            if (line.product_id, day) not in self._repriced_now:
+                # Dropped once per product and day, so two orders of one day both keep theirs.
+                self._repriced_now.add((line.product_id, day))
+                points[:] = [p for p in points if not (p.day == day and p.source == SOURCE_ORDER)]
+            self._add_point(
+                line.product_id,
+                PricePoint(
+                    day,
+                    line.unit_price_eur,
+                    SOURCE_ORDER,
+                    line.regular_unit_price_eur if line.was_discounted else None,
+                ),
+            )
 
     def _link_order(self, key: str, detail: OrderDetail, order_id: str | None) -> None:
         products: dict[str, Decimal] = {}
@@ -450,6 +481,7 @@ class PriceHistory:
                 "complete": self.complete,
                 "orders": {key: day.isoformat() for key, day in self._orders.items()},
                 "order_lines": self._order_lines,
+                "priced": sorted(self._priced),
                 "products": {str(pid): p.as_dict() for pid, p in self._products.items()},
                 "prices": {
                     str(pid): [point.as_dict() for point in points]

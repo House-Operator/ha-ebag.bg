@@ -4,6 +4,7 @@
  * tap is how they get it. */
 
 import { el } from "./dom.js";
+import { cleanSize, isLarge, toggled } from "../lib/price-size.js";
 import { priceChart } from "./price-chart.js";
 
 const HOVER_DELAY_MS = 300;
@@ -49,10 +50,44 @@ function body(app, state) {
   return priceChart(entry.points);
 }
 
+/* Dragging the corner changes the size of the card without a new drawing; the size it ends at is
+ * kept. Only while a pointer is held down on the card, so that content arriving (the chart
+ * replacing "Loading") does not count as the person's choice. Browsers without
+ * ResizeObserver (and the tests) just have the Bigger / Smaller button. */
+function keepDraggedSize(app, card) {
+  if (typeof ResizeObserver !== "function") return;
+  let held = false;
+  let first = true;
+  card.addEventListener("pointerdown", () => {
+    held = true;
+    const release = () => {
+      held = false;
+      window.removeEventListener("pointerup", release);
+      window.removeEventListener("pointercancel", release);
+    };
+    window.addEventListener("pointerup", release);
+    window.addEventListener("pointercancel", release);
+  });
+  const watcher = new ResizeObserver(() => {
+    if (first) {
+      first = false;
+      return;
+    }
+    if (!held) return;
+    const size = cleanSize({ w: card.offsetWidth, h: card.offsetHeight }, { w: window.innerWidth, h: window.innerHeight });
+    if (size) app._setPriceSize(size);
+  });
+  watcher.observe(card);
+  app._priceWatcher?.disconnect();
+  app._priceWatcher = watcher;
+}
+
 /* The popover or dialog for the product whose history is open, or null. */
 export function pricePopover(app) {
   const state = app._prices;
   if (!state) return null;
+  const screen = { w: window.innerWidth, h: window.innerHeight };
+  const size = cleanSize(app._priceSize, screen);
   const card = el("section", {
     class: `price-pop ${state.pinned ? "pinned" : "hover"}`,
     role: "dialog",
@@ -60,13 +95,27 @@ export function pricePopover(app) {
   },
     el("div", { class: "price-head" },
       el("h2", { textContent: state.name || `Product ${state.productId}` }),
-      ...(state.pinned ? [app._button("Close", () => app._closePrices(), "", true)] : [])
+      ...(state.pinned
+        ? [
+            app._button(isLarge(size, screen) ? "Smaller" : "Bigger", () => app._setPriceSize(toggled(size, screen), { render: true }), "price-size", true),
+            app._button("Close", () => app._closePrices(), "", true),
+          ]
+        : [])
     ),
     el("div", { class: "hint", textContent: "Prices paid in the orders of every account, and prices seen at eBag." }),
     body(app, state)
   );
-  const close = card.querySelector("button");
-  if (close) close.id = "ebag-price-close";
+  const buttons = card.querySelectorAll(".price-head button");
+  if (state.pinned) {
+    buttons[0].id = "ebag-price-size"; // so that the focus stays on it when it redraws
+    buttons[1].id = "ebag-price-close";
+  }
+  if (size) {
+    card.style.setProperty("--pop-w", `${size.w}px`);
+    card.style.setProperty("--pop-h", `${size.h}px`);
+    card.classList.add("sized");
+  }
+  keepDraggedSize(app, card);
   if (state.pinned) {
     const backdrop = el("div", { class: "price-backdrop" }, card);
     backdrop.addEventListener("pointerdown", (event) => {
@@ -77,9 +126,11 @@ export function pricePopover(app) {
   // Beside the picture when there is room, otherwise on the other side; kept on the screen.
   const { rect } = state;
   const room = window.innerWidth;
-  const left = rect.right + POPOVER_WIDTH + 12 < room ? rect.right - 4 : Math.max(8, rect.left - POPOVER_WIDTH + 4);
-  const top = Math.max(8, Math.min(rect.top, window.innerHeight - POPOVER_HEIGHT));
-  card.style.left = `${Math.min(left, Math.max(8, room - POPOVER_WIDTH - 8))}px`;
+  const width = size?.w ?? POPOVER_WIDTH;
+  const height = size?.h ?? POPOVER_HEIGHT;
+  const left = rect.right + width + 12 < room ? rect.right - 4 : Math.max(8, rect.left - width + 4);
+  const top = Math.max(8, Math.min(rect.top, window.innerHeight - height));
+  card.style.left = `${Math.min(left, Math.max(8, room - width - 8))}px`;
   card.style.top = `${top}px`;
   return card;
 }

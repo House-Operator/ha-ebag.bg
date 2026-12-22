@@ -1,20 +1,102 @@
 /* The cart page: the lines of the cart, with quantity controls and swipe to remove. */
 
+import { DEFAULT_VIEW, FILTERS, SORTS, filterCounts, isDefaultView, visibleItems } from "../lib/cart-view.js";
 import { formatQuantity } from "../lib/format.js";
 import { el } from "../components/dom.js";
 import { swipeRow } from "../components/swipe-row.js";
 import { trendLine } from "../components/trend.js";
 
+/* The toolbar changes what is shown, never the cart. Search, sort and filter update the
+ * list in place, so the search box keeps its focus while typing. */
 export function cartCard(app) {
   const account = app._account;
-  const card = el("div", { class: "card" }, el("h2", { textContent: `Cart (${account.items.length})` }));
-  if (!account.items.length) card.append(el("div", { class: "hint", textContent: "The cart is empty." }));
-  else card.append(el("div", { class: "hint", textContent: "Swipe a line to the left to remove all of it." }));
-  for (const item of account.items) card.append(swipeRow(app, cartLine(app, item), () => app._remove(item)));
-  if (account.items.length) {
-    card.append(el("div", { class: "row" }, app._button("Clear cart", () => app._clear(), "danger")));
+  const view = app._cartUi;
+  const items = account.items;
+  const card = el("section", { class: "card", aria: { label: "Cart" } },
+    el("h2", { textContent: `Cart (${items.length})` })
+  );
+  if (!items.length) {
+    card.append(
+      el("div", { class: "hint", textContent: "The cart is empty." }),
+      el("div", { class: "row" },
+        app._button("Scan a product", () => app._showView("scanner"), "primary", true),
+        app._button("Add by product ID", () => app._showView("scanner"), "", true)
+      )
+    );
+    return card;
   }
+
+  const list = el("div", { class: "cart-list" });
+  const count = el("div", { class: "hint", role: "status" });
+  const refresh = () => {
+    const shown = visibleItems(items, view);
+    count.textContent = isDefaultView(view)
+      ? "Swipe a line to the left to remove all of it."
+      : `Showing ${shown.length} of ${items.length} lines.`;
+    list.replaceChildren(
+      ...(shown.length
+        ? shown.map((item) => swipeRow(app, cartLine(app, item), () => app._remove(item)))
+        : [noMatch(app, view, refresh)])
+    );
+  };
+
+  card.append(toolbar(items, view, refresh), count, list);
+  refresh();
+  card.append(el("div", { class: "row" }, app._button("Clear cart", () => app._clear(), "danger")));
   return card;
+}
+
+function noMatch(app, view, refresh) {
+  return el("div", { class: "empty" },
+    el("div", { class: "hint", textContent: "No product in the cart matches." }),
+    app._button("Show everything", () => {
+      Object.assign(view, DEFAULT_VIEW);
+      app._render();
+    }, "", true)
+  );
+}
+
+function toolbar(items, view, refresh) {
+  const counts = filterCounts(items);
+  const search = el("input", {
+    id: "ebag-cart-search",
+    type: "search",
+    placeholder: "Search by name, product ID or barcode",
+    value: view.query,
+    autocomplete: "off",
+  });
+  search.addEventListener("input", () => {
+    view.query = search.value;
+    refresh();
+  });
+  const sort = el("select", { id: "ebag-cart-sort" },
+    ...SORTS.map((option) => el("option", { value: option.value, textContent: option.label, selected: option.value === view.sort }))
+  );
+  sort.addEventListener("change", () => {
+    view.sort = sort.value;
+    refresh();
+  });
+  const filter = el("select", { id: "ebag-cart-filter" },
+    ...FILTERS.map((option) =>
+      el("option", {
+        value: option.value,
+        textContent: `${option.label} (${counts[option.value]})`,
+        selected: option.value === view.filter,
+      })
+    )
+  );
+  filter.addEventListener("change", () => {
+    view.filter = filter.value;
+    refresh();
+  });
+  return el("div", { class: "toolbar" },
+    el("label", { class: "sr-only", htmlFor: "ebag-cart-search", textContent: "Search the cart" }),
+    search,
+    el("label", { class: "sr-only", htmlFor: "ebag-cart-sort", textContent: "Sort by" }),
+    sort,
+    el("label", { class: "sr-only", htmlFor: "ebag-cart-filter", textContent: "Show" }),
+    filter
+  );
 }
 
 export function cartLine(app, item) {

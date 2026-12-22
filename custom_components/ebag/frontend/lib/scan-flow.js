@@ -130,6 +130,10 @@ export function transition(snapshot, event) {
 
     case "CONFIRM": {
       if (state !== STATE.AWAITING || !context.product) return stay(snapshot);
+      // eBag refuses a product that is not in stock; it is not even sent.
+      if (context.product.available === false) {
+        return go(snapshot, state, { ...context, error: { message: "This product is not in stock at eBag right now.", kind: "unavailable" } });
+      }
       const amount = parseQuantity(context.quantity);
       if (amount === null) {
         return go(snapshot, state, { ...context, error: { message: "Enter a quantity above 0.", kind: "input" } });

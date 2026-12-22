@@ -342,6 +342,26 @@ def _image_id(product: dict[str, Any]) -> int | None:
     return None
 
 
+def is_orderable(raw: dict[str, Any]) -> bool:
+    """Whether a product can be put in the cart now.
+
+    The site can say a product is available while none is in stock ("Скоро в наличност",
+    coming soon): its `available_quantity` is 0 and eBag refuses to add it.
+    """
+    quantity = raw.get("available_quantity")
+    in_stock = (
+        True
+        if isinstance(quantity, bool) or not isinstance(quantity, (int, float))
+        else quantity > 0
+    )
+    return raw.get("is_available") is True and in_stock
+
+
+def expected_back(raw: dict[str, Any]) -> date | None:
+    """The day a product that is not orderable now is expected to be in stock again."""
+    return None if is_orderable(raw) else _date(raw.get("expected_supply_date"))
+
+
 def _image_url(image_id: int | None) -> str | None:
     return product_image_url(image_id) if image_id is not None else None
 
@@ -360,6 +380,7 @@ class Product:
     image_url: str | None
     description: str | None = None  # plain text: ingredients, storage, and so on
     category_id: int | None = None
+    back_on: date | None = None  # when a product that is out of stock is expected again
 
     @classmethod
     def from_api(cls, raw: Any) -> Product:
@@ -375,7 +396,8 @@ class Product:
             name_en=_text(product.get("name_en")),
             unit_weight_text=_text(product.get("unit_weight_text")),
             price_eur=_amount(product.get("current_price_eur")),
-            available=product.get("is_available") is True,
+            available=is_orderable(product),
+            back_on=expected_back(product),
             image_id=image_id,
             image_url=_image_url(image_id),
             description=html_to_text(product.get("description")),

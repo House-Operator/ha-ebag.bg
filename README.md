@@ -108,6 +108,11 @@ browser:
   The rules and states are in [docs/scan-flow.md](docs/scan-flow.md).
 - **Add by product number or name:** type it in the Cart page's search box (see *Find a product
   to add*); the product is looked up and you choose the quantity.
+- **Not in stock ("Скоро в наличност"):** eBag can show a product as available while none is in
+  stock; adding it fails with HTTP 400. The panel reads the stock figure, shows *Not in stock
+  right now* with the day eBag expects it back, and does not offer *Add to cart* for it. A
+  barcode can still be mapped to such a product. If eBag still refuses an add, the failure
+  says it usually means the product is out of stock.
 - **No longer on eBag:** a product whose page eBag no longer has is marked so (when its page
   is read, when you look it up, or when you search its number). It is shown as *No longer on
   eBag* and its *Add* button is disabled, in the search results and in the list of products from

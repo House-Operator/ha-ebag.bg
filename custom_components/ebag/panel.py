@@ -393,6 +393,7 @@ async def _ws_product(
             "unit_weight_text": product.unit_weight_text,
             "price_eur": str(product.price_eur) if product.price_eur is not None else None,
             "available": product.available,
+            "back_on": product.back_on.isoformat() if product.back_on else None,
             "image_url": product.image_url,
             "image_id": product.image_id,
         },

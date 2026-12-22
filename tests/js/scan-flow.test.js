@@ -239,3 +239,18 @@ test("no sequence of events adds without a confirmation", () => {
   }
   assert.ok(transitions > 1000, "the search covered many transitions");
 });
+
+test("a product that is not in stock is never added, even when confirmed", () => {
+  const { flow, effects } = run({ type: "START" }, { type: "CODE", code: "3800082900567" });
+  flow.dispatch({ type: "IDENTIFIED", requestId: effects[0].requestId, product: { ...PRODUCT, available: false } });
+  const more = flow.dispatch({ type: "CONFIRM" });
+  assert.deepEqual(more, [], "no add effect");
+  assert.equal(flow.state, STATE.AWAITING);
+  assert.equal(flow.context.error.kind, "unavailable");
+});
+
+test("a product whose stock is not known can still be confirmed", () => {
+  const { flow, effects } = run({ type: "START" }, { type: "CODE", code: "3800082900567" });
+  flow.dispatch({ type: "IDENTIFIED", requestId: effects[0].requestId, product: { ...PRODUCT, available: undefined } });
+  assert.deepEqual(flow.dispatch({ type: "CONFIRM" }).map((e) => e.type), ["add"]);
+});

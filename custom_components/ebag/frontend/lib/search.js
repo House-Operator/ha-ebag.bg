@@ -43,3 +43,16 @@ export function resultMeta(item, inCart = 0) {
     .filter(Boolean)
     .join(" · ");
 }
+
+/* "Not in stock" with the day it is expected, when eBag says one. */
+export function stockText(item) {
+  if (item.available !== false) return "";
+  return item.back_on ? `Not in stock right now. Expected back on ${item.back_on}.` : "Not in stock right now.";
+}
+
+/* What an HTTP 400 on adding most likely means: eBag refuses a product that is out of stock. */
+export function refusalHint(message) {
+  return /HTTP 400/.test(String(message ?? ""))
+    ? "eBag refused to add it. That usually means the product is not in stock right now; check its page on eBag."
+    : "";
+}

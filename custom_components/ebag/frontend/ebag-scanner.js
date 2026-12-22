@@ -7,7 +7,31 @@
 const ZXING_URL = "/ebag_static/zxing.min.js";
 const FORMATS = ["ean_13", "ean_8", "upc_a", "upc_e", "code_128", "code_39", "itf", "qr_code"];
 const SAME_CODE_PAUSE_MS = 3000;
-const SCAN_INTERVAL_MS = 120;
+const FRAME_GAP_MS = 60;
+const HINT_AFTER_MS = 8000;
+// Barcodes are read best when each bar is a few pixels wide: small regions are enlarged
+// to about TARGET_WIDTH pixels (at most 3x), very large ones reduced to MAX_WIDTH.
+const TARGET_WIDTH = 1400;
+const MAX_WIDTH = 1600;
+const MAX_UPSCALE = 3;
+
+// The region of the picture that is searched, as fractions of its size. The camera view
+// draws the same region as its guide frame.
+const BAND = { x: 0.03, y: 0.3, w: 0.94, h: 0.4 };
+const FULL = { x: 0, y: 0, w: 1, h: 1 };
+// Live camera: one attempt per frame, cycling through these.
+const LIVE_PLANS = [
+  { ...BAND, angle: 0 },
+  { ...FULL, angle: 0 },
+  { ...BAND, angle: -3 },
+  { ...BAND, angle: 3 },
+];
+// A photo is read once, so try everything: the whole picture, three bands and small tilts.
+const PHOTO_PLANS = [0, -3, 3, -6, 6].flatMap((angle) =>
+  [FULL, { x: 0, y: 0.1, w: 1, h: 0.45 }, { x: 0, y: 0.3, w: 1, h: 0.4 }, { x: 0, y: 0.5, w: 1, h: 0.45 }].map(
+    (region) => ({ ...region, angle })
+  )
+);
 
 const STYLE = `
   :host { display: block; padding: 16px; max-width: 720px; margin: 0 auto;
@@ -16,7 +40,14 @@ const STYLE = `
   h2 { font-size: 16px; margin: 20px 0 8px; }
   .card { background: var(--card-background-color, #fff); border-radius: 12px; padding: 12px;
     box-shadow: var(--ha-card-box-shadow, 0 1px 3px rgba(0,0,0,.2)); margin-bottom: 12px; }
-  video { width: 100%; max-height: 50vh; background: #000; border-radius: 8px; object-fit: cover; }
+  .viewfinder { position: relative; overflow: hidden; border-radius: 8px; line-height: 0; background: #000; }
+  video { width: 100%; height: auto; display: block; }
+  .guide { position: absolute; left: 3%; top: 30%; width: 94%; height: 40%; box-sizing: border-box;
+    border: 2px solid rgba(255,255,255,.9); border-radius: 8px; pointer-events: none;
+    box-shadow: 0 0 0 9999px rgba(0,0,0,.3); transition: border-color .2s, box-shadow .2s; }
+  .guide.hit { border-color: #4caf50; box-shadow: 0 0 0 9999px rgba(46,125,50,.45); }
+  .live { font: 12px monospace; color: var(--secondary-text-color); margin: 6px 0; overflow-wrap: anywhere; }
+  .read { font-weight: 500; margin: 4px 0; overflow-wrap: anywhere; }
   .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin: 8px 0; }
   button, select, input { font: inherit; padding: 8px 12px; border-radius: 8px;
     border: 1px solid var(--divider-color, #ccc); background: var(--card-background-color, #fff);
@@ -39,6 +70,128 @@ const STYLE = `
   .hint { font-size: 13px; color: var(--secondary-text-color); }
 `;
 
+function sizeOf(source) {
+  return source instanceof HTMLVideoElement
+    ? [source.videoWidth, source.videoHeight]
+    : [source.naturalWidth || source.width, source.naturalHeight || source.height];
+}
+
+function loadScript(url) {
+  if (window.ZXing) return Promise.resolve();
+  return new Promise((resolve, reject) => {
+    const script = document.createElement("script");
+    script.src = url;
+    script.onload = resolve;
+    script.onerror = () => reject(new Error(`Could not load the barcode decoder (${url})`));
+    document.head.appendChild(script);
+  });
+}
+
+/* Finds a barcode in a video frame or an image: crops the region of a plan, scales it to
+ * a size the decoder reads well, tilts it a little if the plan says so, and decodes it with
+ * the browser's own detector when there is one, then with ZXing. */
+class Decoder {
+  constructor(zxing, native) {
+    this._z = zxing;
+    this._native = native;
+    this._canvas = document.createElement("canvas");
+    this._ctx = this._canvas.getContext("2d", { willReadFrequently: true });
+    if (zxing) {
+      this._reader = new zxing.MultiFormatReader();
+      const hints = new Map();
+      hints.set(zxing.DecodeHintType.POSSIBLE_FORMATS, [
+        zxing.BarcodeFormat.EAN_13,
+        zxing.BarcodeFormat.EAN_8,
+        zxing.BarcodeFormat.UPC_A,
+        zxing.BarcodeFormat.UPC_E,
+        zxing.BarcodeFormat.CODE_128,
+        zxing.BarcodeFormat.CODE_39,
+        zxing.BarcodeFormat.ITF,
+        zxing.BarcodeFormat.QR_CODE,
+      ]);
+      hints.set(zxing.DecodeHintType.TRY_HARDER, true);
+      this._reader.setHints(hints);
+    }
+  }
+
+  static async create() {
+    let native = null;
+    if (window.BarcodeDetector) {
+      try {
+        const supported = await window.BarcodeDetector.getSupportedFormats();
+        const formats = FORMATS.filter((format) => supported.includes(format));
+        if (formats.length) native = new window.BarcodeDetector({ formats });
+      } catch (_) {
+        native = null;
+      }
+    }
+    let zxing = null;
+    let failure = null;
+    try {
+      await loadScript(ZXING_URL);
+      zxing = window.ZXing;
+    } catch (err) {
+      failure = err;
+    }
+    if (!native && !zxing) throw failure;
+    return new Decoder(zxing, native);
+  }
+
+  get name() {
+    return [this._native && "browser", this._z && "ZXing"].filter(Boolean).join(" + ");
+  }
+
+  _draw(source, plan) {
+    const [sw, sh] = sizeOf(source);
+    const cx = Math.round(plan.x * sw);
+    const cy = Math.round(plan.y * sh);
+    const cw = Math.max(1, Math.round(plan.w * sw));
+    const ch = Math.max(1, Math.round(plan.h * sh));
+    let scale = 1;
+    if (cw < TARGET_WIDTH) scale = Math.min(MAX_UPSCALE, TARGET_WIDTH / cw);
+    else if (cw > MAX_WIDTH) scale = MAX_WIDTH / cw;
+    const width = Math.round(cw * scale);
+    const height = Math.round(ch * scale);
+    const canvas = this._canvas;
+    canvas.width = width;
+    canvas.height = height;
+    const ctx = this._ctx;
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = "high";
+    ctx.fillStyle = "#fff";
+    ctx.fillRect(0, 0, width, height);
+    ctx.save();
+    ctx.translate(width / 2, height / 2);
+    ctx.rotate((plan.angle * Math.PI) / 180);
+    ctx.drawImage(source, cx, cy, cw, ch, -width / 2, -height / 2, width, height);
+    ctx.restore();
+    return canvas;
+  }
+
+  /* Returns {text, format, via} or null when this plan finds nothing. */
+  async decode(source, plan) {
+    const canvas = this._draw(source, plan);
+    if (this._native) {
+      const found = (await this._native.detect(canvas))[0];
+      if (found?.rawValue) return { text: found.rawValue, format: found.format, via: "browser" };
+    }
+    if (!this._z) return null;
+    const Z = this._z;
+    const bitmap = new Z.BinaryBitmap(new Z.HybridBinarizer(new Z.HTMLCanvasElementLuminanceSource(canvas)));
+    try {
+      const result = this._reader.decode(bitmap);
+      const format = Z.BarcodeFormat[result.getBarcodeFormat()]?.toLowerCase() ?? "unknown";
+      return { text: result.getText(), format, via: "ZXing" };
+    } catch (err) {
+      // "Nothing found" comes as one of three exception types.
+      if (err instanceof Z.NotFoundException || err instanceof Z.ChecksumException || err instanceof Z.FormatException) {
+        return null;
+      }
+      throw err;
+    }
+  }
+}
+
 class EbagScanner extends HTMLElement {
   constructor() {
     super();
@@ -46,8 +199,14 @@ class EbagScanner extends HTMLElement {
     this._overview = null;
     this._entryId = null;
     this._stream = null;
-    this._timer = null;
-    this._detector = null;
+    this._decoder = null;
+    this._read = null; // {code, format}: the last barcode the camera or a photo gave
+    this._liveEl = null;
+    this._readEl = null;
+    this._guideEl = null;
+    this._tick = 0;
+    this._frames = 0;
+    this._quietSince = 0;
     this._lastCode = "";
     this._lastTime = 0;
     this._busy = false;
@@ -102,11 +261,12 @@ class EbagScanner extends HTMLElement {
 
   // ---- scanning ---------------------------------------------------------
 
-  async _onCode(raw) {
+  async _onCode(raw, format = "") {
     const code = String(raw).trim();
     const now = Date.now();
     if (!code || this._busy) return;
     if (code === this._lastCode && now - this._lastTime < SAME_CODE_PAUSE_MS) return;
+    this._setRead(code, format);
     this._lastCode = code;
     this._lastTime = now;
     this._busy = true;
@@ -156,108 +316,154 @@ class EbagScanner extends HTMLElement {
   async _startCamera() {
     if (!window.isSecureContext || !navigator.mediaDevices?.getUserMedia) {
       this._setStatus(
-        "The camera needs a secure connection. Open Home Assistant through its https address.",
+        "The camera needs a secure connection. Open Home Assistant through its https address, or use Take photo.",
         "error"
       );
       return;
     }
+    this._setStatus("Starting the camera…", "");
     try {
-      this._detector = await this._createDetector();
+      this._decoder ??= await Decoder.create();
+    } catch (err) {
+      this._setStatus(err.message || String(err), "error");
+      return;
+    }
+    try {
       this._stream = await navigator.mediaDevices.getUserMedia({
-        video: { facingMode: { ideal: "environment" } },
+        video: { facingMode: { ideal: "environment" }, width: { ideal: 1920 }, height: { ideal: 1080 } },
         audio: false,
       });
     } catch (err) {
       const denied = err && (err.name === "NotAllowedError" || err.name === "SecurityError");
       this._setStatus(
         denied
-          ? "Camera access was denied. Allow it for the Home Assistant app in the phone's settings."
+          ? "Camera access was denied. Allow it for the Home Assistant app in the phone's settings, or use Take photo."
           : `Could not start the camera: ${err.message || err}`,
         "error"
       );
       return;
     }
+    await this._focusContinuously();
+    this._status = null;
+    this._tick = 0;
+    this._frames = 0;
+    this._quietSince = Date.now();
     this._render();
     const video = this.shadowRoot.querySelector("video");
     video.srcObject = this._stream;
     await video.play();
-    this._timer = setInterval(() => this._scanFrame(video), SCAN_INTERVAL_MS);
+    this._loop(video, this._stream);
+  }
+
+  async _focusContinuously() {
+    const track = this._stream?.getVideoTracks()[0];
+    try {
+      if (track?.getCapabilities?.().focusMode?.includes("continuous")) {
+        await track.applyConstraints({ advanced: [{ focusMode: "continuous" }] });
+      }
+    } catch (_) {
+      // not every camera lets the page choose the focus mode
+    }
   }
 
   _stopCamera() {
-    if (this._timer) clearInterval(this._timer);
-    this._timer = null;
     this._stream?.getTracks().forEach((track) => track.stop());
     this._stream = null;
+    this._liveEl = null;
+    this._guideEl = null;
   }
 
-  async _createDetector() {
-    if (window.BarcodeDetector) {
-      const supported = await window.BarcodeDetector.getSupportedFormats();
-      const formats = FORMATS.filter((format) => supported.includes(format));
-      if (formats.length) {
-        const detector = new window.BarcodeDetector({ formats });
-        return async (video) => (await detector.detect(video))[0]?.rawValue ?? null;
-      }
+  async _loop(video, stream) {
+    // `stream` identifies this run: stopping or restarting the camera ends the loop.
+    while (this._stream === stream) {
+      await this._scanFrame(video);
+      await new Promise((resolve) => setTimeout(resolve, FRAME_GAP_MS));
     }
-    // Safari and the iOS app have no BarcodeDetector: decode the frames with ZXing.
-    await this._loadScript(ZXING_URL);
-    const Z = window.ZXing;
-    const reader = new Z.MultiFormatReader();
-    const hints = new Map();
-    hints.set(Z.DecodeHintType.POSSIBLE_FORMATS, [
-      Z.BarcodeFormat.EAN_13,
-      Z.BarcodeFormat.EAN_8,
-      Z.BarcodeFormat.UPC_A,
-      Z.BarcodeFormat.UPC_E,
-      Z.BarcodeFormat.CODE_128,
-      Z.BarcodeFormat.CODE_39,
-      Z.BarcodeFormat.ITF,
-      Z.BarcodeFormat.QR_CODE,
-    ]);
-    hints.set(Z.DecodeHintType.TRY_HARDER, true);
-    reader.setHints(hints);
-    const canvas = document.createElement("canvas");
-    const context = canvas.getContext("2d", { willReadFrequently: true });
-    return async (video) => {
-      if (!video.videoWidth) return null;
-      canvas.width = video.videoWidth;
-      canvas.height = video.videoHeight;
-      context.drawImage(video, 0, 0);
-      const bitmap = new Z.BinaryBitmap(
-        new Z.HybridBinarizer(new Z.HTMLCanvasElementLuminanceSource(canvas))
-      );
-      try {
-        return reader.decode(bitmap).getText();
-      } catch (err) {
-        if (err instanceof Z.NotFoundException) return null;
-        throw err;
-      }
-    };
-  }
-
-  _loadScript(url) {
-    if (window.ZXing) return Promise.resolve();
-    return new Promise((resolve, reject) => {
-      const script = document.createElement("script");
-      script.src = url;
-      script.onload = resolve;
-      script.onerror = () => reject(new Error("Could not load the barcode decoder"));
-      document.head.appendChild(script);
-    });
   }
 
   async _scanFrame(video) {
-    if (this._scanning || this._busy) return;
-    this._scanning = true;
+    if (this._busy || !video.videoWidth) return;
+    const plan = LIVE_PLANS[this._tick++ % LIVE_PLANS.length];
+    const started = performance.now();
+    let found = null;
+    let failure = null;
     try {
-      const code = await this._detector(video);
-      if (code) await this._onCode(code);
-    } catch (_) {
-      // a frame that cannot be decoded is skipped
-    } finally {
-      this._scanning = false;
+      found = await this._decoder.decode(video, plan);
+    } catch (err) {
+      failure = err;
     }
+    this._frames++;
+    const ms = Math.round(performance.now() - started);
+    const quiet = Date.now() - this._quietSince;
+    let text = `${video.videoWidth}×${video.videoHeight} · ${this._decoder.name} · ${this._frames} tries · ${ms} ms`;
+    if (failure) text += ` · error: ${failure.message || failure}`;
+    else if (!found && quiet > HINT_AFTER_MS) {
+      text += " · Nothing read yet. Hold the barcode inside the frame, 15–25 cm away, flat and in focus, or use Take photo.";
+    }
+    this._setLive(text);
+    if (found) {
+      this._quietSince = Date.now();
+      this._flash();
+      await this._onCode(found.text, found.format);
+    }
+  }
+
+  // ---- photo ------------------------------------------------------------
+
+  async _scanPhoto(file) {
+    this._setStatus("Reading the photo…", "");
+    try {
+      this._decoder ??= await Decoder.create();
+      const url = URL.createObjectURL(file);
+      const image = new Image();
+      try {
+        image.src = url;
+        await image.decode(); // applies the photo's orientation
+        for (const plan of PHOTO_PLANS) {
+          const found = await this._decoder.decode(image, plan);
+          if (found) {
+            this._lastCode = "";
+            this._flash();
+            await this._onCode(found.text, found.format);
+            return;
+          }
+          await new Promise((resolve) => setTimeout(resolve)); // keep the page responsive
+        }
+      } finally {
+        URL.revokeObjectURL(url);
+      }
+      this._setStatus(
+        "No barcode found in the photo. Move closer so the barcode fills most of the picture width, keep it sharp and flat, and try again.",
+        "error"
+      );
+    } catch (err) {
+      this._setStatus(`Could not read the photo: ${err.message || err}`, "error");
+    }
+  }
+
+  // ---- live feedback ----------------------------------------------------
+
+  _setLive(text) {
+    if (this._liveEl) this._liveEl.textContent = text;
+  }
+
+  _setRead(code, format) {
+    this._read = { code, format };
+    if (this._readEl) this._readEl.textContent = this._readText();
+  }
+
+  _readText() {
+    if (!this._read) return "Nothing read yet.";
+    const format = this._read.format ? ` (${this._read.format.toUpperCase().replace("_", "-")})` : "";
+    return `Last read: ${this._read.code}${format}`;
+  }
+
+  _flash() {
+    navigator.vibrate?.(60);
+    const guide = this._guideEl;
+    if (!guide) return;
+    guide.classList.add("hit");
+    setTimeout(() => guide.classList.remove("hit"), 700);
   }
 
   // ---- rendering --------------------------------------------------------
@@ -323,13 +529,33 @@ class EbagScanner extends HTMLElement {
     if (this._stream) {
       const video = keepVideo ?? this._el("video", { playsInline: true, muted: true, autoplay: true });
       video.setAttribute("playsinline", "");
-      card.append(video, this._el("div", { class: "row" }, this._button("Stop camera", () => {
-        this._stopCamera();
-        this._render();
-      })));
+      this._guideEl = this._el("div", { class: "guide" });
+      this._liveEl = this._el("div", { class: "live", textContent: "Starting…" });
+      card.append(
+        this._el("div", { class: "viewfinder" }, video, this._guideEl),
+        this._liveEl,
+        this._el("div", { class: "row" }, this._button("Stop camera", () => {
+          this._stopCamera();
+          this._render();
+        }))
+      );
     } else {
       card.append(this._el("div", { class: "row" }, this._button("Start camera", () => this._startCamera(), "primary")));
     }
+
+    const photo = this._el("input", { type: "file", accept: "image/*" });
+    photo.setAttribute("capture", "environment");
+    photo.hidden = true;
+    photo.addEventListener("change", () => {
+      const file = photo.files?.[0];
+      photo.value = "";
+      if (file) this._scanPhoto(file);
+    });
+    this._readEl = this._el("div", { class: "read", textContent: this._readText() });
+    card.append(
+      this._el("div", { class: "row" }, this._button("Take photo", () => photo.click()), photo),
+      this._readEl
+    );
 
     if (this._pendingMap) {
       card.append(

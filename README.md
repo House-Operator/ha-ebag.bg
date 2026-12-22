@@ -74,7 +74,12 @@ mappings are saved in Home Assistant and shared by all eBag accounts.
   product ID (for example `414458`). The cart list shows which lines have no barcode yet;
   *Scan code* on a line maps the next scan to that product.
 
-Typing a code works too, as does a USB or Bluetooth barcode scanner.
+Hold the barcode flat inside the white frame, about 15–25 cm from the lens. The panel
+shows the camera resolution and the decoder in use, flashes the frame green when it reads
+a code, and keeps the last code it read on screen. If the live camera does not read a
+code (some phone cameras do not focus well inside web pages), *Take photo* opens the
+phone's own camera and reads the picture instead; it also works without an `https`
+address. Typing a code works too, as does a USB or Bluetooth barcode scanner.
 
 In the Home Assistant app on iOS the first start asks for camera access; allow it
 (or later in *Settings → Home Assistant → Camera*). The camera is only available over a

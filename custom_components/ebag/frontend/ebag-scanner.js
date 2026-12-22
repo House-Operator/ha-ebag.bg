@@ -289,6 +289,8 @@ class EbagScanner extends HTMLElement {
     this._audio = null;
     this._images = new Map(); // image id -> Promise | {url, at} | {error, at}
     this._imageError = null; // why the last picture failed, shown under the cart
+    this._footerEl = null;
+    this._pictures = { shown: new Set(), failed: new Set() }; // image ids
     this._pendingQty = new Map(); // product id -> {quantity, item, timer}
     this._pendingMap = null; // {product_id, name}: the next scan maps to this product
     this._unknown = null; // barcode waiting for a product
@@ -520,8 +522,16 @@ class EbagScanner extends HTMLElement {
     const show = (entry) => {
       if (entry.url) {
         const img = this._el("img", { src: entry.url, alt: "" });
-        img.addEventListener("error", () => this._probeImage(imageId, entry.url));
+        img.addEventListener("error", () => {
+          this._pictures.shown.delete(imageId);
+          this._pictures.failed.add(imageId);
+          this._updateFooter();
+          this._probeImage(imageId, entry.url);
+        });
         img.addEventListener("load", () => {
+          this._pictures.failed.delete(imageId);
+          this._pictures.shown.add(imageId);
+          this._updateFooter();
           this._imageError = null;
         });
         box.replaceChildren(img);
@@ -1108,7 +1118,7 @@ class EbagScanner extends HTMLElement {
       else root.append(this._el("div", { class: "status", textContent: "No eBag account is set up. Add one under Settings → Devices & services." }));
       return;
     }
-    root.append(this._headerCard(), ...unavailable, this._tabs());
+    root.append(this._headerCard(), ...unavailable, this._staleBanner(), this._tabs());
     if (this._status) root.append(this._statusBar());
     if (this._imageError) {
       root.append(this._el("div", { class: "hint", textContent: `Some pictures could not be loaded (${this._imageError}).` }));
@@ -1125,6 +1135,7 @@ class EbagScanner extends HTMLElement {
       if (this._add) root.append(this._addSheet());
       root.append(this._scanCard(keepVideo), this._productCard(), this._cartCard());
     }
+    root.append(this._footer());
     // Moving a video element in the DOM pauses it.
     keepVideo?.play().catch(() => {});
   }
@@ -1153,6 +1164,55 @@ class EbagScanner extends HTMLElement {
       await this._ws("ebag/retry", { entry_id: entryId });
       await this._load();
     });
+  }
+
+  /* The version of the script this page runs: the `?v=` of its address, which is a
+   * fingerprint of the panel's files (null when the browser does not say). */
+  _scriptVersion() {
+    try {
+      const entry = performance
+        .getEntriesByType("resource")
+        .find((item) => /\/ebag-scanner\.js(\?|$)/.test(item.name));
+      return entry ? new URL(entry.name, location.href).searchParams.get("v") : null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /* A page that kept an old script (a cached app, a tab left open) says so and offers a reload. */
+  _staleBanner() {
+    const mine = this._scriptVersion();
+    const current = this._overview?.assets_version;
+    if (!mine || !current || mine === current) return this._el("div");
+    return this._el("div", { class: "status error" },
+      "This page runs an older version of the eBag panel. ",
+      this._el("button", { type: "button", textContent: "Reload", onclick: () => location.reload() })
+    );
+  }
+
+  _footer() {
+    this._footerEl = this._el("div", { class: "hint" });
+    this._updateFooter();
+    return this._footerEl;
+  }
+
+  /* Pictures load after the page is drawn, so the counts are updated in place. */
+  _updateFooter() {
+    if (!this._footerEl) return;
+    const { shown, failed } = this._pictures;
+    const history = this._overview?.history;
+    const parts = [
+      `Panel ${this._scriptVersion() ?? "version unknown"}`,
+      `pictures: ${shown.size} shown, ${failed.size} failed`,
+    ];
+    if (history) {
+      parts.push(
+        history.importing
+          ? `price history: reading orders… (${history.orders} read)`
+          : `price history: ${history.orders} orders, ${history.products} products`
+      );
+    }
+    this._footerEl.textContent = parts.join(" · ");
   }
 
   _tabs() {

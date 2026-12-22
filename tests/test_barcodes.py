@@ -29,6 +29,7 @@ from custom_components.ebag.barcodes import (
 )
 from custom_components.ebag.const import DOMAIN, EVENT_UNKNOWN_BARCODE
 from custom_components.ebag.panel import (
+    DATA_ASSETS_VERSION,
     ProductImageView,
     _ws_forget_unknown,
     _ws_lookup_barcode,
@@ -328,6 +329,7 @@ async def test_overview_websocket_command(
     await _setup(hass, mock_entry)
     await _map(hass)
     websocket_api.async_register_command(hass, _ws_overview)
+    hass.data[DATA_ASSETS_VERSION] = "testversion"
 
     ws = await hass_ws_client(hass)
     await ws.send_json({"id": 1, "type": "ebag/overview"})
@@ -337,6 +339,7 @@ async def test_overview_websocket_command(
     assert account["device_id"] == _device_id(hass, mock_entry)
     assert account["total_eur"] == "6.76"
     assert [i["product_id"] for i in account["items"]] == [4618, 4108, 575652]
+    assert result["assets_version"] == "testversion"
     assert result["mappings"] == [
         {"barcode": BARCODE, "product_id": 414458, "name": "Хляб Добруджа", "image_id": 163422}
     ]
@@ -948,3 +951,5 @@ async def test_panel_address_changes_when_the_script_changes(
     assert re.fullmatch(r"/ebag_static/ebag-scanner\.js\?v=[0-9a-f]{12}", first)
     assert first != second  # a changed script gets a new address, so caches are bypassed
     assert second == third  # the same script keeps its address
+    # The open page compares this with the version in its own address.
+    assert hass.data[DATA_ASSETS_VERSION] == third.rsplit("=", 1)[1]

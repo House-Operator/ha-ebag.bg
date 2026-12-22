@@ -18,6 +18,7 @@ from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
+from homeassistant.util.hass_dict import HassKey
 
 from .api import EbagError, EbagNotFoundError
 from .api.models import product_image_url
@@ -47,6 +48,9 @@ IMAGE_TIMEOUT = aiohttp.ClientTimeout(total=10)
 
 
 _LOGGER = logging.getLogger(__name__)
+
+# The fingerprint the panel was registered with; the open page compares it with its own.
+DATA_ASSETS_VERSION: HassKey[str] = HassKey("ebag_assets_version")
 
 
 class ProductImageView(HomeAssistantView):
@@ -139,6 +143,7 @@ async def async_register_panel(hass: HomeAssistant) -> None:
     if PANEL_URL_PATH in hass.data.get(frontend.DATA_PANELS, {}):
         return
     version = await hass.async_add_executor_job(_assets_version)
+    hass.data[DATA_ASSETS_VERSION] = version
     await panel_custom.async_register_panel(
         hass,
         webcomponent_name=PANEL_ELEMENT,
@@ -235,6 +240,7 @@ def _ws_overview(
             "mappings": [m.as_dict() for m in store.all()],
             "unknown": [item.as_dict() for item in store.unknown()],
             "history": _history_view(hass),
+            "assets_version": hass.data.get(DATA_ASSETS_VERSION),
         },
     )
 

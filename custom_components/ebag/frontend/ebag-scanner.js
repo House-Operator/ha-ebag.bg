@@ -6,6 +6,9 @@
 
 const ZXING_URL = "/ebag_static/zxing.min.js";
 const FORMATS = ["ean_13", "ean_8", "upc_a", "upc_e", "code_128", "code_39", "itf", "qr_code"];
+// A camera reads a barcode 30 or more times a second. After a code is accepted, nothing
+// is read for READ_PAUSE_MS, and the same code is ignored for SAME_CODE_PAUSE_MS.
+const READ_PAUSE_MS = 1500;
 const SAME_CODE_PAUSE_MS = 3000;
 const FRAME_GAP_MS = 60;
 const HINT_AFTER_MS = 8000;
@@ -266,6 +269,8 @@ class EbagScanner extends HTMLElement {
     this._busWrapper = null;
     this._busOriginal = null;
     this._focusManual = false;
+    this._pausedUntil = 0; // no code is accepted before this time (ms since the epoch)
+    this._audio = null;
     this._images = new Map(); // product id -> blob URL | Promise | null (no picture)
     this._pendingQty = new Map(); // product id -> {quantity, item, timer}
     this._pendingMap = null; // {product_id, name}: the next scan maps to this product
@@ -532,7 +537,13 @@ class EbagScanner extends HTMLElement {
     const code = String(raw).trim();
     const now = Date.now();
     if (!code || this._busy || this._add || this._working) return;
+    if (now < this._pausedUntil) return;
     if (code === this._lastCode && now - this._lastTime < SAME_CODE_PAUSE_MS) return;
+    // Accepted. Everything is claimed here, before the first await, so the next
+    // frames of the same barcode find the door shut.
+    this._pausedUntil = now + READ_PAUSE_MS;
+    this._beep(true);
+    navigator.vibrate?.(60);
     this._setRead(code, format);
     this._lastCode = code;
     this._lastTime = now;
@@ -553,6 +564,19 @@ class EbagScanner extends HTMLElement {
       return;
     }
     const found = await this._ws("ebag/lookup_barcode", { barcode: code });
+    if (found.problem) {
+      // Checked on the server before anything is sent to eBag: a wrong check digit means
+      // the camera misread the bars.
+      this._beep(false);
+      this._setStatus(
+        found.problem === "check_digit"
+          ? `${found.barcode} was misread (its check digit is wrong). Scan it again.`
+          : `${found.barcode} cannot be used as a barcode.`,
+        "error"
+      );
+      this._resumeScanning();
+      return;
+    }
     if (!found.mapping) {
       this._unknown = found.barcode;
       this._setStatus(`${code} is not mapped yet. Choose its product below.`, "");
@@ -786,6 +810,7 @@ class EbagScanner extends HTMLElement {
 
   async _scanFrame(video) {
     if (this._busy || this._add || this._working || !video.videoWidth) return;
+    if (Date.now() < this._pausedUntil) return; // just read a code: wait before the next
     const plan = LIVE_PLANS[this._tick++ % LIVE_PLANS.length];
     const started = performance.now();
     let found = null;
@@ -871,6 +896,34 @@ class EbagScanner extends HTMLElement {
     el.className = `coach ${tone}`;
   }
 
+  /* The audio context may only start after a tap; every button tap calls this. */
+  _unlockAudio() {
+    try {
+      this._audio ??= new (window.AudioContext || window.webkitAudioContext)();
+      this._audio.resume?.();
+    } catch (_) {
+      this._audio = null; // no sound, the green frame and the vibration remain
+    }
+  }
+
+  /* A short high beep for a code that was taken, a low one for a misread. */
+  _beep(accepted) {
+    const context = this._audio;
+    if (!context || context.state === "closed") return;
+    try {
+      const oscillator = context.createOscillator();
+      const gain = context.createGain();
+      oscillator.frequency.value = accepted ? 1200 : 260;
+      gain.gain.value = 0.15;
+      oscillator.connect(gain);
+      gain.connect(context.destination);
+      oscillator.start();
+      oscillator.stop(context.currentTime + (accepted ? 0.12 : 0.3));
+    } catch (_) {
+      // a beep is a courtesy
+    }
+  }
+
   _setRead(code, format) {
     this._read = { code, format };
     if (this._readEl) this._readEl.textContent = this._readText();
@@ -916,6 +969,7 @@ class EbagScanner extends HTMLElement {
       textContent: label,
       disabled: this._working && !always,
       onclick: () => {
+        this._unlockAudio(); // a tap is what lets iOS play the beep later
         const result = onClick();
         if (result && typeof result.catch === "function") {
           result.catch((err) => this._setStatus(err.message || String(err), "error"));

@@ -73,7 +73,9 @@
       "cannot_connect": "Failed to connect to eBag.",
       "wrong_account": "These credentials belong to a different eBag account.",
       "invalid_product": "The product must be a number, the eBag product ID.",
-      "invalid_mapping": "The barcode is empty or contains spaces, or eBag has no such product."
+      "invalid_mapping": "The barcode is empty or contains spaces, or eBag has no such product.",
+      "invalid_barcode": "The barcode is empty, too long or contains spaces.",
+      "bad_check_digit": "The check digit of this barcode is wrong, so it was probably misread or mistyped."
     }
   },
   "entity": {
@@ -174,7 +176,7 @@
     },
     "scan_barcode": {
       "name": "Scan barcode",
-      "description": "Adds the product mapped to a barcode to the cart. An unknown barcode fires the ebag_unknown_barcode event and is reported in the response.",
+      "description": "Adds the product mapped to a barcode to the cart. A code with a wrong check digit (a misread) is reported as invalid, and the same barcode scanned again within 2 seconds is ignored. An unknown barcode fires the ebag_unknown_barcode event and is reported in the response.",
       "fields": {
         "device_id": {
           "name": "Account",

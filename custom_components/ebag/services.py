@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import time
 from collections.abc import Awaitable, Callable
 from typing import Any
 
@@ -10,11 +11,22 @@ from homeassistant.core import HomeAssistant, ServiceCall, SupportsResponse, cal
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers.service import async_extract_config_entry_ids
+from homeassistant.util.hass_dict import HassKey
 
 from .api import EbagAuthError, EbagClient, EbagError, EbagNotFoundError
-from .barcodes import DATA_BARCODES, BarcodeMapping, normalize_barcode
+from .barcodes import (
+    DATA_BARCODES,
+    BarcodeMapping,
+    barcode_problem,
+    normalize_barcode,
+)
 from .const import DOMAIN, EVENT_UNKNOWN_BARCODE
 from .coordinator import EbagConfigEntry
+
+# Scanning the same barcode again for the same account within this many seconds does
+# nothing: a camera reads a code many times a second, and a shortcut can fire twice.
+SCAN_REPEAT_SECONDS = 2.0
+DATA_RECENT_SCANS: HassKey[dict[tuple[str, str], float]] = HassKey("ebag_recent_scans")
 
 ATTR_PRODUCT_ID = "product_id"
 ATTR_QUANTITY = "quantity"
@@ -136,13 +148,17 @@ async def _async_call(
 async def _async_scan_barcode(call: ServiceCall) -> dict[str, Any]:
     """Add the product of a scanned barcode to the cart.
 
-    An unknown barcode is not an error: the response says so, and the
-    `ebag_unknown_barcode` event is fired so an automation or the scanner
-    panel can ask for the product to map it to.
+    A code whose check digit is wrong was misread: the response says `invalid` and
+    nothing else happens. An unknown barcode is not an error either: the response says
+    so, and the `ebag_unknown_barcode` event is fired so an automation or the scanner
+    panel can ask for the product to map it to. The same barcode scanned again for
+    the same account within `SCAN_REPEAT_SECONDS` is ignored (`duplicate`).
     """
     hass = call.hass
     entries = await _async_targets(call)
     barcode = normalize_barcode(call.data[ATTR_BARCODE])
+    if problem := barcode_problem(call.data[ATTR_BARCODE]):
+        return {"status": "invalid", ATTR_BARCODE: barcode, "problem": problem}
     mapping = hass.data[DATA_BARCODES].get(barcode)
     if mapping is None:
         hass.bus.async_fire(
@@ -151,11 +167,27 @@ async def _async_scan_barcode(call: ServiceCall) -> dict[str, Any]:
         )
         return {"status": "unknown", ATTR_BARCODE: barcode}
     quantity = call.data[ATTR_QUANTITY]
-    for entry in entries:
+    fresh = _entries_not_just_scanned(hass, entries, barcode)
+    for entry in fresh:
         await _async_call(
             hass, entry, _add, {ATTR_PRODUCT_ID: mapping.product_id, ATTR_QUANTITY: quantity}
         )
-    return {"status": "added", ATTR_QUANTITY: quantity, **mapping.as_dict()}
+    status = "added" if fresh else "duplicate"
+    return {"status": status, ATTR_QUANTITY: quantity, **mapping.as_dict()}
+
+
+def _entries_not_just_scanned(
+    hass: HomeAssistant, entries: list[EbagConfigEntry], barcode: str
+) -> list[EbagConfigEntry]:
+    """The accounts this barcode was not already scanned for a moment ago; marks the rest."""
+    recent = hass.data.setdefault(DATA_RECENT_SCANS, {})
+    now = time.monotonic()
+    for key in [key for key, at in recent.items() if now - at >= SCAN_REPEAT_SECONDS]:
+        del recent[key]
+    fresh = [entry for entry in entries if (entry.entry_id, barcode) not in recent]
+    for entry in fresh:
+        recent[(entry.entry_id, barcode)] = now
+    return fresh
 
 
 async def _async_map_barcode(call: ServiceCall) -> dict[str, Any]:

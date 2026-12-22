@@ -23,7 +23,12 @@ from .api import (
     Profile,
     normalize_secret,
 )
-from .barcodes import DATA_BARCODES, BarcodeMapping
+from .barcodes import (
+    DATA_BARCODES,
+    PROBLEM_CHECK_DIGIT,
+    BarcodeMapping,
+    barcode_problem,
+)
 from .const import (
     CONF_OTP_SECRET,
     CONF_SCAN_INTERVAL,
@@ -225,7 +230,11 @@ class EbagOptionsFlow(OptionsFlow):
     ) -> ConfigFlowResult:
         """Map a barcode to a product; pick it from the cart or type its ID."""
         errors: dict[str, str] = {}
-        if user_input is not None:
+        if user_input is not None and (problem := barcode_problem(user_input[CONF_BARCODE])):
+            errors[CONF_BARCODE] = (
+                "bad_check_digit" if problem == PROBLEM_CHECK_DIGIT else "invalid_barcode"
+            )
+        elif user_input is not None:
             try:
                 await async_map_barcode(
                     self.hass, user_input[CONF_BARCODE], int(user_input[CONF_PRODUCT])

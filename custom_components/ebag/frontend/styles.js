@@ -48,6 +48,10 @@ export const STYLE = `
   .flow-state.success { color: var(--ebag-success); font-weight: 600; }
   .flow-state.failed { color: var(--ebag-danger); font-weight: 600; }
   .card.failure { border: 1px solid var(--ebag-danger); }
+  .toolbar { display: grid; gap: var(--ebag-space-2); grid-template-columns: minmax(0, 1fr); margin: var(--ebag-space-2) 0; }
+  .toolbar input, .toolbar select { width: 100%; min-width: 0; }
+  .empty { padding: var(--ebag-space-3) 0; }
+  @media (min-width: 700px) { .toolbar { grid-template-columns: minmax(0, 2fr) minmax(0, 1fr) minmax(0, 1fr); } }
   ul.plain { list-style: none; margin: 0; padding: 0; }
   ul.plain li { border-top: 1px solid var(--ebag-border); }
   ul.plain li:first-child { border-top: 0; }

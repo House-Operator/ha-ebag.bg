@@ -8,6 +8,7 @@
  */
 
 import { STATE, ScanFlow } from "./lib/scan-flow.js";
+import { DEFAULT_VIEW } from "./lib/cart-view.js";
 import { el } from "./components/dom.js";
 import { appBar, footer, navTabs, staleBanner, statusBar, unavailableCards } from "./components/shell.js";
 import {
@@ -73,6 +74,7 @@ export class EbagApp extends HTMLElement {
     this._codeDraft = "";
     this._productDraft = "";
     this._status = null; // {text, kind, action?: {label, run}}
+    this._cartUi = { ...DEFAULT_VIEW }; // search, sort and filter of the cart page
     this._view = "overview"; // "overview", "cart", "scanner" or "barcodes"
     this._mapDraft = { barcode: "", product: "" }; // the "map a barcode" form
     this._unknownDrafts = new Map(); // barcode -> product ID typed for it
@@ -574,6 +576,7 @@ export class EbagApp extends HTMLElement {
     this._pendingQty.clear();
     this._leaveScanning();
     this._entryId = entryId;
+    this._cartUi = { ...DEFAULT_VIEW };
     this._status = dropped
       ? { text: "Quantity changes that were not sent yet were discarded.", kind: "" }
       : null;
@@ -1060,6 +1063,7 @@ export class EbagApp extends HTMLElement {
     // Keep the running video element when only the lists change.
     const keepVideo = this._stream ? this.shadowRoot.querySelector("video") : null;
     const root = this.shadowRoot;
+    const focus = this._focusState();
     root.replaceChildren(el("style", { textContent: STYLE }));
 
     if (!this._overview) {
@@ -1094,6 +1098,30 @@ export class EbagApp extends HTMLElement {
     );
     // Moving a video element in the DOM pauses it.
     keepVideo?.play().catch(() => {});
+    this._restoreFocus(focus);
+  }
+
+  /* A full render builds new elements. A person typing in a field, or using a control with
+   * the keyboard, must not lose their place, so the focused element is found again by id. */
+  _focusState() {
+    const active = this.shadowRoot.activeElement;
+    if (!active?.id) return null;
+    const { selectionStart, selectionEnd } = active;
+    return { id: active.id, selectionStart, selectionEnd };
+  }
+
+  _restoreFocus(state) {
+    if (!state) return;
+    const node = this.shadowRoot.getElementById(state.id);
+    if (!node) return;
+    node.focus({ preventScroll: true });
+    if (state.selectionStart !== null && state.selectionStart !== undefined) {
+      try {
+        node.setSelectionRange(state.selectionStart, state.selectionEnd);
+      } catch (_) {
+        /* not a text field */
+      }
+    }
   }
 }
 

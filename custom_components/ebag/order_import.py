@@ -92,7 +92,7 @@ async def async_import_orders(
                     if result.imported and result.imported % SAVE_EVERY == 0:
                         await history.async_save()
                 nothing_new = result.imported + result.failed == unread_before
-                if page_number >= page.pages or not page.orders:
+                if page.is_last:
                     finished_run = True
                     break
                 if nothing_new and history.complete and not full:
@@ -102,7 +102,7 @@ async def async_import_orders(
         except EbagError as err:
             if result.imported:
                 await history.async_save()
-            _LOGGER.warning("Reading the orders stopped early: %s", err)
+            _LOGGER.warning("Reading the orders stopped early, at page %d: %s", page_number, err)
             raise
         # Complete once every page was walked and every order could be read.
         await history.async_save(complete=history.complete or (finished_run and not result.failed))

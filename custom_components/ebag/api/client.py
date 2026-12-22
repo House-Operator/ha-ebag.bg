@@ -163,11 +163,17 @@ class EbagClient:
 
     async def async_get_order_page(self, page: int) -> OrderPage:
         """Return one page of the order list, newest orders first, and how many pages exist."""
-        raw = await self._call(
-            "GET",
-            "/orders/list/json",
-            params={"page": str(page), "exclude_additional_order": "true"},
-        )
+        try:
+            raw = await self._call(
+                "GET",
+                "/orders/list/json",
+                params={"page": str(page), "exclude_additional_order": "true"},
+            )
+        except EbagApiError as err:
+            # Past the last page the site answers 404 ("Invalid page").
+            if err.status == 404 and page > 1:
+                return OrderPage(orders=[], page=page, pages=page - 1, has_next=False)
+            raise
         results = raw.get("results") if isinstance(raw, dict) else None
         if not isinstance(results, list):
             raise EbagParseError("Missing 'results' in the orders response")
@@ -181,6 +187,7 @@ class EbagClient:
             orders=[OrderSummary.from_api(order) for order in results],
             page=page,
             pages=max(pages, page),
+            has_next=bool(raw["next"]) if "next" in raw else None,
         )
 
     async def async_get_order_detail(self, order: OrderSummary) -> OrderDetail:

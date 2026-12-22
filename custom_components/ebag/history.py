@@ -7,7 +7,7 @@ with, to say whether a product is dearer or cheaper than the last time it was bo
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date
 from decimal import ROUND_HALF_UP, Decimal
 from typing import Any
@@ -81,6 +81,10 @@ class KnownProduct:
     quantity: Decimal
     first_ordered: date
     last_ordered: date
+    description: str | None = None
+    category_id: int | None = None
+    # Whether the product's page was read (it can be gone from the site: then it is done too).
+    details_done: bool = False
 
     def as_dict(self) -> dict[str, Any]:
         """The product as plain data, for storage and responses."""
@@ -94,6 +98,9 @@ class KnownProduct:
             "quantity": str(self.quantity),
             "first_ordered": self.first_ordered.isoformat(),
             "last_ordered": self.last_ordered.isoformat(),
+            "description": self.description,
+            "category_id": self.category_id,
+            "details_done": self.details_done,
         }
 
     @classmethod
@@ -109,6 +116,9 @@ class KnownProduct:
             quantity=Decimal(data["quantity"]),
             first_ordered=date.fromisoformat(data["first_ordered"]),
             last_ordered=date.fromisoformat(data["last_ordered"]),
+            description=data.get("description"),
+            category_id=data.get("category_id"),
+            details_done=bool(data.get("details_done")),
         )
 
 
@@ -181,6 +191,28 @@ class PriceHistory:
     def products(self) -> list[KnownProduct]:
         """Every product bought before, the most recently bought first."""
         return sorted(self._products.values(), key=lambda p: p.last_ordered, reverse=True)
+
+    def pending_details(self) -> list[int]:
+        """Products whose page was not read yet, the most bought first."""
+        pending = [p for p in self._products.values() if not p.details_done]
+        pending.sort(key=lambda p: (-p.orders, p.product_id))
+        return [p.product_id for p in pending]
+
+    @property
+    def details_count(self) -> int:
+        """How many products have their page read."""
+        return sum(1 for p in self._products.values() if p.details_done)
+
+    def set_details(
+        self, product_id: int, description: str | None, category_id: int | None
+    ) -> None:
+        """Keep what the product's page says. None for both marks a product the site lost."""
+        known = self._products.get(product_id)
+        if known is None:
+            return
+        self._products[product_id] = replace(
+            known, description=description, category_id=category_id, details_done=True
+        )
 
     def product(self, product_id: int) -> KnownProduct | None:
         """A product bought before."""
@@ -298,6 +330,9 @@ class PriceHistory:
             quantity=known.quantity + line.quantity,
             first_ordered=min(day, known.first_ordered),
             last_ordered=max(day, known.last_ordered),
+            description=known.description,
+            category_id=known.category_id,
+            details_done=known.details_done,
         )
 
     def _add_point(self, product_id: int, point: PricePoint) -> None:

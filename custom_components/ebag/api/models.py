@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from datetime import date
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
+from html import unescape
+from html.parser import HTMLParser
 from typing import Any
 
 from .exceptions import EbagParseError
@@ -38,6 +41,44 @@ def _as_dict(raw: Any, what: str) -> dict[str, Any]:
 
 def _text(value: Any) -> str | None:
     return value if isinstance(value, str) and value else None
+
+
+MAX_DESCRIPTION_CHARS = 4000
+_BLOCK_TAGS = frozenset({"p", "br", "li", "ul", "ol", "div", "h1", "h2", "h3", "h4", "tr"})
+
+
+class _TextExtractor(HTMLParser):
+    """Turns the site's HTML description into plain text; tags are dropped, never kept."""
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.parts: list[str] = []
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        if tag in _BLOCK_TAGS:
+            self.parts.append("\n")
+
+    def handle_endtag(self, tag: str) -> None:
+        if tag in _BLOCK_TAGS:
+            self.parts.append("\n")
+
+    def handle_data(self, data: str) -> None:
+        self.parts.append(data)
+
+
+def html_to_text(value: Any) -> str | None:
+    """Plain text of an HTML description, with paragraphs on their own lines; None if empty."""
+    if not isinstance(value, str) or not value.strip():
+        return None
+    parser = _TextExtractor()
+    parser.feed(value)
+    parser.close()
+    lines = (
+        re.sub(r"[ \t\u00a0]+", " ", unescape(line)).strip()
+        for line in "".join(parser.parts).splitlines()
+    )
+    text = "\n".join(line for line in lines if line)
+    return text[:MAX_DESCRIPTION_CHARS] or None
 
 
 def _int(value: Any, default: int = 0) -> int:
@@ -300,6 +341,8 @@ class Product:
     available: bool
     image_id: int | None
     image_url: str | None
+    description: str | None = None  # plain text: ingredients, storage, and so on
+    category_id: int | None = None
 
     @classmethod
     def from_api(cls, raw: Any) -> Product:
@@ -318,6 +361,11 @@ class Product:
             available=product.get("is_available") is True,
             image_id=image_id,
             image_url=_image_url(image_id),
+            description=html_to_text(product.get("description")),
+            category_id=product.get("main_category_id")
+            if isinstance(product.get("main_category_id"), int)
+            and not isinstance(product.get("main_category_id"), bool)
+            else None,
         )
 
 

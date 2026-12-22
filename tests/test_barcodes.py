@@ -30,10 +30,12 @@ from custom_components.ebag.barcodes import (
     normalize_barcode,
 )
 from custom_components.ebag.const import DOMAIN, EVENT_UNKNOWN_BARCODE
+from custom_components.ebag.images import images_for
 from custom_components.ebag.panel import (
     DATA_ASSETS_VERSION,
     ProductImageView,
     _ws_forget_unknown,
+    _ws_known_products,
     _ws_lookup_barcode,
     _ws_overview,
     _ws_product,
@@ -408,6 +410,7 @@ async def _panel_ws(hass: HomeAssistant, hass_ws_client: WebSocketGenerator, mes
         _ws_product,
         _ws_lookup_barcode,
         _ws_forget_unknown,
+        _ws_known_products,
     ):
         websocket_api.async_register_command(hass, command)
     ws = await hass_ws_client(hass)
@@ -987,6 +990,7 @@ async def _slow_picture_server(
     return runner, f"http://127.0.0.1:{port}"
 
 
+@pytest.mark.real_pictures
 async def test_a_picture_that_arrives_in_pieces_is_served_whole(
     hass: HomeAssistant, hass_client: ClientSessionGenerator
 ) -> None:
@@ -999,7 +1003,7 @@ async def test_a_picture_that_arrives_in_pieces_is_served_whole(
     client = await hass_client()
     try:
         with patch(
-            "custom_components.ebag.panel.product_image_url",
+            "custom_components.ebag.images.product_image_url",
             lambda image_id: f"{base}/products/images/{image_id}/400/webp",
         ):
             reply = await client.get("/api/ebag/image/163422")
@@ -1012,18 +1016,18 @@ async def test_a_picture_that_arrives_in_pieces_is_served_whole(
     assert body == picture
 
 
+@pytest.mark.real_pictures
 async def test_a_picture_cut_off_on_the_way_is_an_error_and_is_not_cached(
     hass: HomeAssistant, hass_client: ClientSessionGenerator
 ) -> None:
     picture = b"RIFF" + bytes(range(256)) * 40
     runner, base = await _slow_picture_server(picture, send=3000)
     await async_setup_component(hass, "http", {})
-    view = ProductImageView()
-    hass.http.register_view(view)
+    hass.http.register_view(ProductImageView())
     client = await hass_client()
     try:
         with patch(
-            "custom_components.ebag.panel.product_image_url",
+            "custom_components.ebag.images.product_image_url",
             lambda image_id: f"{base}/products/images/{image_id}/400/webp",
         ):
             reply = await client.get("/api/ebag/image/163422")
@@ -1031,4 +1035,5 @@ async def test_a_picture_cut_off_on_the_way_is_an_error_and_is_not_cached(
         await runner.cleanup()
 
     assert reply.status == 502
-    assert 163422 not in view._cache
+    assert 163422 not in images_for(hass)._memory
+    assert 163422 not in await images_for(hass).async_saved_ids()

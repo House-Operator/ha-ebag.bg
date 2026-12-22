@@ -261,3 +261,87 @@ test("on the Barcodes page a scan never touches the cart", async () => {
   assert.equal(count("ebag/product"), 0);
   assert.equal(app._flow.state, "idle");
 });
+
+/* ---- the products from the orders, on the Barcodes page ---------------------------- */
+
+const ITEMS = [
+  { product_id: 4618, name: "Салата", name_en: null, image_id: null, unit_weight_text: "250 г", orders: 3,
+    quantity: "6", first_ordered: "2026-10-01", last_ordered: "2026-12-10", description: "Състав: майонеза",
+    category_id: 1, details_done: true, barcodes: [], recent_prices: [{ d: "2026-12-10", p: "1.79", s: "order" }],
+    price_points: 1 },
+  { product_id: 7, name: "Сирене", name_en: null, image_id: null, unit_weight_text: null, orders: 1,
+    quantity: "1", first_ordered: "2026-12-10", last_ordered: "2026-12-10", description: null,
+    category_id: null, details_done: false, barcodes: [], recent_prices: [], price_points: 0 },
+];
+const PAGE = { items: ITEMS, total: 2, offset: 0, all_total: 2, unmapped_total: 2, details_done: 1 };
+
+test("the Barcodes page lists the products bought before, without a barcode first", async () => {
+  const { app, calls } = await mount({ "ebag/known_products": PAGE });
+  await app._showView("barcodes");
+  await later(30);
+  const asked = calls.find((c) => c.type === "ebag/known_products");
+  assert.equal(asked.filter, "unmapped");
+  assert.equal(asked.offset, 0);
+  assert.match(text(app), /Products from your orders/);
+  assert.match(text(app), /Салата/);
+  assert.match(text(app), /bought 3 times/);
+  assert.match(text(app), /2 products · 2 without a barcode/);
+  assert.match(text(app), /Състав: майонеза/);
+});
+
+test("a barcode typed for a listed product maps that product", async () => {
+  const { app, calls } = await mount({
+    "ebag/known_products": PAGE,
+    map_barcode: (m) => ({ response: { barcode: m.service_data.barcode, name: "Салата", product_id: 4618 } }),
+  });
+  await app._showView("barcodes");
+  await later(30);
+  const input = app.shadowRoot.getElementById("ebag-catalog-code-4618");
+  input.value = "3800082900567";
+  input.dispatchEvent(new Event("input"));
+  const map = [...app.shadowRoot.querySelectorAll("button")].find(
+    (b) => b.textContent === "Map" && b.closest(".item")?.textContent.includes("Салата")
+  );
+  map.click();
+  await later(60);
+  const mapped = calls.filter((c) => c.service === "map_barcode");
+  assert.equal(mapped.length, 1);
+  assert.equal(mapped[0].service_data.barcode, "3800082900567");
+  assert.equal(mapped[0].service_data.product_id, 4618);
+  assert.equal(calls.filter((c) => c.service === "add_to_cart").length, 0, "mapping never adds to the cart");
+  assert.ok(calls.filter((c) => c.type === "ebag/known_products").length >= 2, "the list is read again");
+});
+
+test("searching asks the server and an older answer never replaces a newer one", async () => {
+  const slow = deferred();
+  let n = 0;
+  const { app, calls } = await mount({
+    "ebag/known_products": (m) => {
+      n += 1;
+      if (m.query === "сал") return slow.promise;
+      return { ...PAGE, items: m.query === "сир" ? [ITEMS[1]] : ITEMS, total: m.query === "сир" ? 1 : 2 };
+    },
+  });
+  await app._showView("barcodes");
+  await later(30);
+  const search = app.shadowRoot.getElementById("ebag-catalog-search");
+  search.value = "сал";
+  search.dispatchEvent(new Event("input"));
+  await later(300);
+  search.value = "сир";
+  search.dispatchEvent(new Event("input"));
+  await later(300);
+  slow.resolve({ ...PAGE, items: [ITEMS[0]], total: 1 });
+  await later(30);
+  assert.ok(n >= 3);
+  assert.deepEqual(calls.filter((c) => c.type === "ebag/known_products").map((c) => c.query).slice(-2), ["сал", "сир"]);
+  assert.match(text(app), /Сирене/);
+  assert.doesNotMatch(text(app), /Салата/, "the older, slower answer was ignored");
+});
+
+test("a failed load is shown, not hidden", async () => {
+  const { app } = await mount({ "ebag/known_products": () => Promise.reject(new Error("not_ready")) });
+  await app._showView("barcodes");
+  await later(30);
+  assert.match(text(app), /Could not load the products: not_ready/);
+});

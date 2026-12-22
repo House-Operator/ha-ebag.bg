@@ -1,0 +1,301 @@
+"""Tests for the barcode mappings: storage, services, options flow, panel data."""
+
+from __future__ import annotations
+
+from unittest.mock import MagicMock
+
+import pytest
+from homeassistant.components import websocket_api
+from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
+from homeassistant.setup import async_setup_component
+from pytest_homeassistant_custom_component.common import MockConfigEntry, async_capture_events
+from pytest_homeassistant_custom_component.typing import WebSocketGenerator
+
+from custom_components.ebag.api import EbagConnectionError
+from custom_components.ebag.barcodes import DATA_BARCODES, BarcodeStore, normalize_barcode
+from custom_components.ebag.const import DOMAIN, EVENT_UNKNOWN_BARCODE
+from custom_components.ebag.panel import _ws_overview
+
+from .test_init import _device_id, _setup
+
+BARCODE = "3800123456789"
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        (" 3800123456789\n", "3800123456789"),
+        ("036000291452", "0036000291452"),  # UPC-A is EAN-13 with a leading zero
+        ("12345678", "12345678"),
+        ("AbC-1", "AbC-1"),  # QR payloads keep their case
+        ("", ""),
+        ("two words", ""),
+        ("x" * 300, ""),
+    ],
+)
+def test_normalize_barcode(raw: str, expected: str) -> None:
+    assert normalize_barcode(raw) == expected
+
+
+async def test_mappings_are_persisted(
+    hass: HomeAssistant, client: MagicMock, hass_storage: dict
+) -> None:
+    store = BarcodeStore(hass)
+    await store.async_map(client, BARCODE, 414458)
+
+    reloaded = BarcodeStore(hass)
+    await reloaded.async_load()
+
+    mapping = reloaded.get(BARCODE)
+    assert mapping is not None
+    assert (mapping.product_id, mapping.name) == (414458, "Хляб Добруджа")
+    assert [m.barcode for m in reloaded.for_product(414458)] == [BARCODE]
+    assert reloaded.for_product(1) == []
+
+
+async def test_mapping_replaces_an_earlier_one_and_can_be_removed(
+    hass: HomeAssistant, client: MagicMock
+) -> None:
+    store = BarcodeStore(hass)
+    await store.async_map(client, BARCODE, 414458)
+    await store.async_map(client, BARCODE, 7)
+
+    assert [m.product_id for m in store.all()] == [7]
+    assert await store.async_unmap(BARCODE) is not None
+    assert await store.async_unmap(BARCODE) is None
+    assert store.all() == []
+
+
+async def test_mapping_rejects_unusable_input(hass: HomeAssistant, client: MagicMock) -> None:
+    store = BarcodeStore(hass)
+
+    with pytest.raises(ValueError, match="barcode"):
+        await store.async_map(client, "has space", 414458)
+    assert store.all() == []
+
+
+async def _map(hass: HomeAssistant, barcode: str = BARCODE, product_id: int = 414458) -> dict:
+    return await hass.services.async_call(
+        DOMAIN,
+        "map_barcode",
+        {"barcode": barcode, "product_id": product_id},
+        blocking=True,
+        return_response=True,
+    )
+
+
+async def test_map_barcode_service(
+    hass: HomeAssistant, client: MagicMock, mock_entry: MockConfigEntry
+) -> None:
+    await _setup(hass, mock_entry)
+
+    response = await _map(hass)
+
+    assert response == {"barcode": BARCODE, "product_id": 414458, "name": "Хляб Добруджа"}
+    assert hass.data[DATA_BARCODES].get(BARCODE).product_id == 414458
+
+
+async def test_map_barcode_checks_the_product_exists(
+    hass: HomeAssistant, client: MagicMock, mock_entry: MockConfigEntry
+) -> None:
+    await _setup(hass, mock_entry)
+
+    with pytest.raises(ServiceValidationError, match="no product 99"):
+        await _map(hass, product_id=99)
+    assert hass.data[DATA_BARCODES].all() == []
+
+
+async def test_map_barcode_reports_site_failures(
+    hass: HomeAssistant, client: MagicMock, mock_entry: MockConfigEntry
+) -> None:
+    await _setup(hass, mock_entry)
+    client.async_get_product.side_effect = EbagConnectionError("down")
+
+    with pytest.raises(HomeAssistantError, match="down"):
+        await _map(hass)
+
+
+async def test_map_barcode_needs_a_loaded_account(hass: HomeAssistant) -> None:
+    await async_setup_component(hass, DOMAIN, {})  # the integration, but no account
+
+    with pytest.raises(ServiceValidationError, match="account"):
+        await _map(hass)
+
+
+async def test_unmap_barcode_service(
+    hass: HomeAssistant, client: MagicMock, mock_entry: MockConfigEntry
+) -> None:
+    await _setup(hass, mock_entry)
+    await _map(hass)
+
+    response = await hass.services.async_call(
+        DOMAIN, "unmap_barcode", {"barcode": BARCODE}, blocking=True, return_response=True
+    )
+
+    assert response["product_id"] == 414458
+    with pytest.raises(ServiceValidationError, match="not mapped"):
+        await hass.services.async_call(DOMAIN, "unmap_barcode", {"barcode": BARCODE}, blocking=True)
+
+
+async def test_scan_of_a_mapped_barcode_adds_the_product(
+    hass: HomeAssistant, client: MagicMock, mock_entry: MockConfigEntry
+) -> None:
+    await _setup(hass, mock_entry)
+    await _map(hass)
+
+    response = await hass.services.async_call(
+        DOMAIN,
+        "scan_barcode",
+        {"device_id": _device_id(hass, mock_entry), "barcode": BARCODE, "quantity": 2},
+        blocking=True,
+        return_response=True,
+    )
+
+    client.async_add_to_cart.assert_awaited_once_with(414458, 2.0)
+    assert response["status"] == "added"
+    assert response["name"] == "Хляб Добруджа"
+
+
+async def test_scan_matches_upc_a_and_ean_13_alike(
+    hass: HomeAssistant, client: MagicMock, mock_entry: MockConfigEntry
+) -> None:
+    await _setup(hass, mock_entry)
+    await _map(hass, barcode="0036000291452")
+
+    await hass.services.async_call(
+        DOMAIN,
+        "scan_barcode",
+        {"device_id": _device_id(hass, mock_entry), "barcode": "036000291452"},
+        blocking=True,
+        return_response=True,
+    )
+
+    client.async_add_to_cart.assert_awaited_once_with(414458, 1.0)
+
+
+async def test_scan_of_an_unknown_barcode_fires_an_event(
+    hass: HomeAssistant, client: MagicMock, mock_entry: MockConfigEntry
+) -> None:
+    await _setup(hass, mock_entry)
+    events = async_capture_events(hass, EVENT_UNKNOWN_BARCODE)
+
+    response = await hass.services.async_call(
+        DOMAIN,
+        "scan_barcode",
+        {"device_id": _device_id(hass, mock_entry), "barcode": BARCODE},
+        blocking=True,
+        return_response=True,
+    )
+    await hass.async_block_till_done()
+
+    assert response == {"status": "unknown", "barcode": BARCODE}
+    client.async_add_to_cart.assert_not_awaited()
+    assert [e.data["barcode"] for e in events] == [BARCODE]
+    assert events[0].data["entry_ids"] == [mock_entry.entry_id]
+
+
+async def test_cart_sensor_shows_the_barcode_and_image(
+    hass: HomeAssistant, client: MagicMock, mock_entry: MockConfigEntry
+) -> None:
+    await _setup(hass, mock_entry)
+
+    await _map(hass, barcode="111", product_id=4618)  # a product that is in the cart
+    items = hass.states.get("sensor.ebag_test_cart_items").attributes["items"]
+
+    assert items[0]["barcode"] == "111"
+    assert items[0]["barcodes"] == ["111"]
+    assert items[0]["image_url"] == "https://ebag.bg/products/images/4618/400/webp"
+    assert items[1]["barcode"] is None
+    assert items[1]["image_url"] is None
+    assert items[2]["available"] is False
+
+
+async def test_panel_is_registered_with_the_first_account_and_removed_with_the_last(
+    hass: HomeAssistant,
+    client: MagicMock,
+    mock_entry: MockConfigEntry,
+    mock_frontend: dict[str, MagicMock],
+) -> None:
+    await _setup(hass, mock_entry)
+    mock_frontend["register"].assert_awaited()
+
+    await hass.config_entries.async_unload(mock_entry.entry_id)
+
+    mock_frontend["remove"].assert_called_once_with(hass)
+
+
+async def test_overview_websocket_command(
+    hass: HomeAssistant,
+    client: MagicMock,
+    mock_entry: MockConfigEntry,
+    hass_ws_client: WebSocketGenerator,
+) -> None:
+    await _setup(hass, mock_entry)
+    await _map(hass)
+    websocket_api.async_register_command(hass, _ws_overview)
+
+    ws = await hass_ws_client(hass)
+    await ws.send_json({"id": 1, "type": "ebag/overview"})
+    result = (await ws.receive_json())["result"]
+
+    (account,) = result["accounts"]
+    assert account["device_id"] == _device_id(hass, mock_entry)
+    assert account["total_eur"] == "6.76"
+    assert [i["product_id"] for i in account["items"]] == [4618, 4108, 575652]
+    assert result["mappings"] == [
+        {"barcode": BARCODE, "product_id": 414458, "name": "Хляб Добруджа"}
+    ]
+
+
+async def test_options_flow_adds_and_removes_a_mapping(
+    hass: HomeAssistant, client: MagicMock, mock_entry: MockConfigEntry
+) -> None:
+    await _setup(hass, mock_entry)
+    flows = hass.config_entries.options
+
+    menu = await flows.async_init(mock_entry.entry_id)
+    assert menu["type"] == "menu"
+    assert menu["menu_options"] == ["settings", "add_barcode"]  # nothing to remove yet
+
+    form = await flows.async_configure(menu["flow_id"], {"next_step_id": "add_barcode"})
+    done = await flows.async_configure(form["flow_id"], {"barcode": BARCODE, "product": "414458"})
+    assert done["type"] == "create_entry"
+    assert hass.data[DATA_BARCODES].get(BARCODE).name == "Хляб Добруджа"
+    assert dict(mock_entry.options) == {"scan_interval": 300}  # options are untouched
+
+    menu = await flows.async_init(mock_entry.entry_id)
+    assert menu["menu_options"] == ["settings", "add_barcode", "remove_barcode"]
+    assert BARCODE in menu["description_placeholders"]["barcodes"]
+    form = await flows.async_configure(menu["flow_id"], {"next_step_id": "remove_barcode"})
+    done = await flows.async_configure(form["flow_id"], {"barcodes": [BARCODE]})
+    assert done["type"] == "create_entry"
+    assert hass.data[DATA_BARCODES].all() == []
+
+
+@pytest.mark.parametrize(
+    ("user_input", "error_key", "error"),
+    [
+        ({"barcode": BARCODE, "product": "abc"}, "product", "invalid_product"),
+        ({"barcode": BARCODE, "product": "99"}, "base", "invalid_mapping"),
+        ({"barcode": "has space", "product": "414458"}, "base", "invalid_mapping"),
+    ],
+)
+async def test_options_flow_rejects_bad_mappings(
+    hass: HomeAssistant,
+    client: MagicMock,
+    mock_entry: MockConfigEntry,
+    user_input: dict,
+    error_key: str,
+    error: str,
+) -> None:
+    await _setup(hass, mock_entry)
+    flows = hass.config_entries.options
+    menu = await flows.async_init(mock_entry.entry_id)
+    form = await flows.async_configure(menu["flow_id"], {"next_step_id": "add_barcode"})
+
+    result = await flows.async_configure(form["flow_id"], user_input)
+
+    assert result["type"] == "form"
+    assert result["errors"] == {error_key: error}
+    assert hass.data[DATA_BARCODES].all() == []

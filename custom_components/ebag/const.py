@@ -21,4 +21,7 @@ MODEL = "Unofficial integration, not affiliated with eBag"
 # Where users are told how to find the 2FA secret key.
 DOCS_URL = "https://github.com/House-Operator/ha-ebag.bg#two-factor-authentication"
 
+# Fired by `ebag.scan_barcode` for a barcode that is not mapped to a product.
+EVENT_UNKNOWN_BARCODE = "ebag_unknown_barcode"
+
 PLATFORMS: list[Platform] = [Platform.BINARY_SENSOR, Platform.IMAGE, Platform.SENSOR]

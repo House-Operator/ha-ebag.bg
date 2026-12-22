@@ -16,9 +16,10 @@ from .exceptions import (
     EbagApiError,
     EbagAuthError,
     EbagConnectionError,
+    EbagNotFoundError,
     EbagParseError,
 )
-from .models import Cart, OrderSummary, Profile
+from .models import Cart, OrderSummary, Product, Profile
 from .totp import generate_totp
 
 _LOGGER = logging.getLogger(__name__)
@@ -164,6 +165,20 @@ class EbagClient:
         cart = Cart.from_api(await self._call("GET", "/cart/json"))
         _LOGGER.debug("Cart has %d lines", cart.item_count)
         return cart
+
+    async def async_get_product(self, product_id: int) -> Product:
+        """Return a catalogue product. The endpoint is public, so no sign-in is needed.
+
+        Raises:
+            EbagNotFoundError: if the site has no such product.
+        """
+        try:
+            raw = await self._request("GET", f"/products/{product_id}/json")
+        except EbagApiError as err:
+            if err.status == 404:
+                raise EbagNotFoundError(f"No product {product_id}") from err
+            raise
+        return Product.from_api(raw)
 
     async def async_add_to_cart(self, product_id: int, quantity: float = 1) -> None:
         """Add `quantity` of a product to the cart."""

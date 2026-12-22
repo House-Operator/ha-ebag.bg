@@ -23,6 +23,10 @@ class EbagApiError(EbagError):
         self.status = status
 
 
+class EbagNotFoundError(EbagError):
+    """The requested item does not exist on the site."""
+
+
 class EbagParseError(EbagError):
     """A response did not have the expected shape."""
 

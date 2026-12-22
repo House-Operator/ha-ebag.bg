@@ -10,6 +10,7 @@ from aiohttp import CookieJar
 from homeassistant.config_entries import ConfigFlow, ConfigFlowResult, OptionsFlow
 from homeassistant.const import CONF_EMAIL, CONF_NAME, CONF_PASSWORD
 from homeassistant.core import HomeAssistant, callback
+from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.helpers import selector
 from homeassistant.helpers.aiohttp_client import async_create_clientsession
 
@@ -22,6 +23,7 @@ from .api import (
     Profile,
     normalize_secret,
 )
+from .barcodes import DATA_BARCODES, BarcodeMapping
 from .const import (
     CONF_OTP_SECRET,
     CONF_SCAN_INTERVAL,
@@ -33,6 +35,11 @@ from .const import (
     MIN_SCAN_INTERVAL,
 )
 from .coordinator import EbagConfigEntry
+from .services import async_map_barcode, async_unmap_barcode
+
+CONF_BARCODE = "barcode"
+CONF_BARCODES = "barcodes"
+CONF_PRODUCT = "product"
 
 _EMAIL_SELECTOR = selector.TextSelector(
     selector.TextSelectorConfig(type=selector.TextSelectorType.EMAIL, autocomplete="username")
@@ -205,6 +212,93 @@ class EbagOptionsFlow(OptionsFlow):
     """Handle eBag options: polling interval and replacing the credentials."""
 
     async def async_step_init(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
+        """Choose between the account settings and the barcode mappings."""
+        barcodes = self.hass.data[DATA_BARCODES].all()
+        return self.async_show_menu(
+            step_id="init",
+            menu_options=["settings", "add_barcode", *(["remove_barcode"] if barcodes else [])],
+            description_placeholders={"barcodes": _describe_mappings(barcodes)},
+        )
+
+    async def async_step_add_barcode(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Map a barcode to a product; pick it from the cart or type its ID."""
+        errors: dict[str, str] = {}
+        if user_input is not None:
+            try:
+                await async_map_barcode(
+                    self.hass, user_input[CONF_BARCODE], int(user_input[CONF_PRODUCT])
+                )
+            except ValueError:
+                errors[CONF_PRODUCT] = "invalid_product"
+            except ServiceValidationError:
+                errors["base"] = "invalid_mapping"
+            except HomeAssistantError:
+                errors["base"] = "cannot_connect"
+            else:
+                return self.async_create_entry(data=dict(self.config_entry.options))
+
+        cart_items = (
+            self.config_entry.runtime_data.data.cart.items
+            if hasattr(self.config_entry, "runtime_data")
+            else ()
+        )
+        return self.async_show_form(
+            step_id="add_barcode",
+            data_schema=vol.Schema(
+                {
+                    vol.Required(CONF_BARCODE): selector.TextSelector(),
+                    vol.Required(CONF_PRODUCT): selector.SelectSelector(
+                        selector.SelectSelectorConfig(
+                            options=[
+                                selector.SelectOptionDict(
+                                    value=str(item.product_id),
+                                    label=f"{item.product_id} · {item.name}",
+                                )
+                                for item in cart_items
+                            ],
+                            custom_value=True,
+                            mode=selector.SelectSelectorMode.DROPDOWN,
+                        )
+                    ),
+                }
+            ),
+            errors=errors,
+        )
+
+    async def async_step_remove_barcode(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Forget barcodes."""
+        barcodes = self.hass.data[DATA_BARCODES].all()
+        if user_input is not None:
+            for barcode in user_input[CONF_BARCODES]:
+                await async_unmap_barcode(self.hass, barcode)
+            return self.async_create_entry(data=dict(self.config_entry.options))
+
+        return self.async_show_form(
+            step_id="remove_barcode",
+            data_schema=vol.Schema(
+                {
+                    vol.Required(CONF_BARCODES): selector.SelectSelector(
+                        selector.SelectSelectorConfig(
+                            options=[
+                                selector.SelectOptionDict(
+                                    value=m.barcode, label=f"{m.barcode} · {m.name}"
+                                )
+                                for m in barcodes
+                            ],
+                            multiple=True,
+                        )
+                    )
+                }
+            ),
+        )
+
+    async def async_step_settings(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
         """Change the polling interval, and optionally the password or 2FA secret."""
         errors: dict[str, str] = {}
         entry = self.config_entry
@@ -218,7 +312,7 @@ class EbagOptionsFlow(OptionsFlow):
 
         current = entry.options.get(CONF_SCAN_INTERVAL, DEFAULT_SCAN_INTERVAL)
         return self.async_show_form(
-            step_id="init",
+            step_id="settings",
             data_schema=vol.Schema(
                 {
                     vol.Required(CONF_SCAN_INTERVAL, default=current): _SCAN_INTERVAL_SELECTOR,
@@ -267,3 +361,9 @@ class EbagOptionsFlow(OptionsFlow):
         if reload:
             self.hass.config_entries.async_schedule_reload(entry.entry_id)
         return {}
+
+
+def _describe_mappings(mappings: list[BarcodeMapping]) -> str:
+    if not mappings:
+        return "No barcodes are mapped yet."
+    return "\n".join(f"- `{m.barcode}` → {m.product_id} · {m.name}" for m in mappings)

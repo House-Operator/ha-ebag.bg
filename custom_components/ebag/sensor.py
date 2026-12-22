@@ -18,6 +18,8 @@ from homeassistant.const import EntityCategory
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
+from .barcodes import DATA_BARCODES, BarcodeStore
+from .cart_view import cart_as_list
 from .coordinator import EbagConfigEntry, EbagData, EbagDataUpdateCoordinator
 from .entity import EbagEntity
 
@@ -29,7 +31,7 @@ class EbagSensorEntityDescription(SensorEntityDescription):
     """Describes an eBag sensor."""
 
     value_fn: Callable[[EbagData], Any]
-    attributes_fn: Callable[[EbagData], dict[str, Any]] | None = None
+    attributes_fn: Callable[[EbagData, BarcodeStore], dict[str, Any]] | None = None
 
 
 def _latest_order_date(data: EbagData) -> date | None:
@@ -47,24 +49,8 @@ def _latest_order_total(data: EbagData) -> Decimal | None:
     return order.total_eur if order else None
 
 
-def _cart_attributes(data: EbagData) -> dict[str, Any]:
-    return {
-        "items": [
-            {
-                "product_id": item.product_id,
-                "name": item.name,
-                "quantity": item.quantity,
-                "unit_price_eur": str(item.unit_price_eur)
-                if item.unit_price_eur is not None
-                else None,
-                "line_total_eur": str(item.line_total_eur)
-                if item.line_total_eur is not None
-                else None,
-                "available": item.available,
-            }
-            for item in data.cart.items
-        ]
-    }
+def _cart_attributes(data: EbagData, barcodes: BarcodeStore) -> dict[str, Any]:
+    return {"items": cart_as_list(data.cart, barcodes)}
 
 
 SENSORS: tuple[EbagSensorEntityDescription, ...] = (
@@ -150,4 +136,6 @@ class EbagSensor(EbagEntity, SensorEntity):
     def extra_state_attributes(self) -> dict[str, Any] | None:
         """Return the sensor's attributes, if it has any."""
         attributes_fn = self.entity_description.attributes_fn
-        return attributes_fn(self.coordinator.data) if attributes_fn else None
+        if attributes_fn is None:
+            return None
+        return attributes_fn(self.coordinator.data, self.hass.data[DATA_BARCODES])

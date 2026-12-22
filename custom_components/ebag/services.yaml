@@ -65,3 +65,46 @@ clear_cart:
       selector:
         device:
           integration: ebag
+
+scan_barcode:
+  fields:
+    device_id:
+      required: true
+      selector:
+        device:
+          integration: ebag
+    barcode:
+      required: true
+      example: "3800123456789"
+      selector:
+        text:
+    quantity:
+      default: 1
+      selector:
+        number:
+          min: 0.1
+          step: any
+          mode: box
+
+map_barcode:
+  fields:
+    barcode:
+      required: true
+      example: "3800123456789"
+      selector:
+        text:
+    product_id:
+      required: true
+      example: 414458
+      selector:
+        number:
+          min: 1
+          mode: box
+
+unmap_barcode:
+  fields:
+    barcode:
+      required: true
+      example: "3800123456789"
+      selector:
+        text:

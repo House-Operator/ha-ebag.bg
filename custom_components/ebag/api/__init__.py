@@ -6,10 +6,11 @@ from .exceptions import (
     EbagAuthError,
     EbagConnectionError,
     EbagError,
+    EbagNotFoundError,
     EbagParseError,
     InvalidOtpSecretError,
 )
-from .models import Cart, CartItem, OrderSummary, Profile
+from .models import Cart, CartItem, OrderSummary, Product, Profile
 from .totp import generate_totp, normalize_secret
 
 __all__ = [
@@ -22,9 +23,11 @@ __all__ = [
     "EbagClient",
     "EbagConnectionError",
     "EbagError",
+    "EbagNotFoundError",
     "EbagParseError",
     "InvalidOtpSecretError",
     "OrderSummary",
+    "Product",
     "Profile",
     "SessionStore",
     "generate_totp",

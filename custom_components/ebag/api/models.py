@@ -9,6 +9,14 @@ from typing import Any
 
 from .exceptions import EbagParseError
 
+SITE_URL = "https://ebag.bg"
+PRODUCT_IMAGE_SIZE = 400
+
+
+def product_image_url(product_id: int) -> str:
+    """Address of a product's main picture (the site serves it without sign-in)."""
+    return f"{SITE_URL}/products/images/{product_id}/{PRODUCT_IMAGE_SIZE}/webp"
+
 
 def _as_dict(raw: Any, what: str) -> dict[str, Any]:
     if not isinstance(raw, dict):
@@ -95,6 +103,41 @@ class OrderSummary:
         )
 
 
+def _has_image(product: dict[str, Any]) -> bool:
+    image_id = product.get("main_image_id")
+    return image_id is not None and image_id != ""
+
+
+@dataclass(frozen=True, slots=True)
+class Product:
+    """A catalogue product, from the public `/products/{id}/json`."""
+
+    product_id: int
+    name: str
+    name_en: str | None
+    unit_weight_text: str | None
+    price_eur: Decimal | None
+    available: bool
+    image_url: str | None
+
+    @classmethod
+    def from_api(cls, raw: Any) -> Product:
+        """Build from the product response body."""
+        product = _as_dict(raw, "Product response")
+        product_id = product.get("id")
+        if not isinstance(product_id, int) or isinstance(product_id, bool):
+            raise EbagParseError("Product has no id")
+        return cls(
+            product_id=product_id,
+            name=_text(product.get("name")) or _text(product.get("name_en")) or str(product_id),
+            name_en=_text(product.get("name_en")),
+            unit_weight_text=_text(product.get("unit_weight_text")),
+            price_eur=_amount(product.get("current_price_eur")),
+            available=product.get("is_available") is True,
+            image_url=product_image_url(product_id) if _has_image(product) else None,
+        )
+
+
 @dataclass(frozen=True, slots=True)
 class CartItem:
     """One line of the cart."""
@@ -105,6 +148,8 @@ class CartItem:
     unit_price_eur: Decimal | None
     available: bool
     unit_weight_text: str | None
+    name_en: str | None = None
+    image_url: str | None = None
 
     @property
     def line_total_eur(self) -> Decimal | None:
@@ -129,6 +174,8 @@ class CartItem:
             unit_price_eur=_amount(item.get("price_eur")),
             available=item.get("available") is True,
             unit_weight_text=_text(product.get("unit_weight_text")),
+            name_en=_text(product.get("name_en")),
+            image_url=product_image_url(product_id) if _has_image(product) else None,
         )
 
 

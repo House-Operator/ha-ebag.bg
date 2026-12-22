@@ -7,7 +7,7 @@ from decimal import Decimal
 
 import pytest
 
-from custom_components.ebag.api import Cart, EbagParseError, OrderSummary, Profile
+from custom_components.ebag.api import Cart, EbagParseError, OrderSummary, Product, Profile
 
 from .conftest import load_fixture
 
@@ -95,3 +95,36 @@ def test_cart_requires_items() -> None:
 def test_cart_item_requires_a_product_id(item: object) -> None:
     with pytest.raises(EbagParseError):
         Cart.from_api({"items": [item]})
+
+
+def test_cart_item_has_an_image_when_the_product_has_one() -> None:
+    items = Cart.from_api(load_fixture("cart_filled.json")).items
+
+    assert items[0].image_url == "https://ebag.bg/products/images/4618/400/webp"
+    assert items[0].name_en == "Salad Kenar Russian with Ham"
+    assert items[1].image_url is None
+
+
+def test_product() -> None:
+    product = Product.from_api(
+        {
+            "id": 414458,
+            "name": "Хляб",
+            "name_en": "Bread",
+            "unit_weight_text": "60 г",
+            "current_price_eur": "0.79",
+            "is_available": True,
+            "main_image_id": 163422,
+        }
+    )
+
+    assert product.product_id == 414458
+    assert product.price_eur == Decimal("0.79")
+    assert product.available is True
+    assert product.image_url == "https://ebag.bg/products/images/414458/400/webp"
+
+
+@pytest.mark.parametrize("raw", [None, [], {}, {"id": True}])
+def test_product_rejects_wrong_shape(raw: object) -> None:
+    with pytest.raises(EbagParseError):
+        Product.from_api(raw)

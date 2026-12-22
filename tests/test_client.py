@@ -16,6 +16,7 @@ from custom_components.ebag.api import (
     EbagAuthError,
     EbagClient,
     EbagConnectionError,
+    EbagNotFoundError,
     EbagParseError,
 )
 
@@ -265,3 +266,19 @@ async def test_a_session_signed_in_without_them_sees_no_cart(
     client = _client(http_session, url, clock, session_id="session-kept")
 
     assert (await client.async_get_cart()).item_count == 0  # what version 1 saw
+
+
+async def test_get_product_needs_no_sign_in(fake_ebag, http_session, clock) -> None:
+    site, url = fake_ebag
+
+    product = await _client(http_session, url, clock).async_get_product(414458)
+
+    assert (product.product_id, product.name) == (414458, "Хляб Добруджа")
+    assert site.login_count == 0
+
+
+async def test_get_product_missing(fake_ebag, http_session, clock) -> None:
+    _, url = fake_ebag
+
+    with pytest.raises(EbagNotFoundError):
+        await _client(http_session, url, clock).async_get_product(1)

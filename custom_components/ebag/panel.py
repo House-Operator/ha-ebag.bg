@@ -25,7 +25,7 @@ from .api.models import product_image_url
 from .barcodes import DATA_BARCODES, barcode_problem, normalize_barcode
 from .cart_view import cart_as_list
 from .const import DOMAIN
-from .coordinator import EbagConfigEntry
+from .coordinator import EbagConfigEntry, EbagData, EbagDataUpdateCoordinator
 from .history import DATA_HISTORY
 from .order_import import is_importing
 
@@ -203,7 +203,9 @@ def _account_view(hass: HomeAssistant, entry: EbagConfigEntry) -> dict[str, Any]
     device = dr.async_get(hass).async_get_device_by_identifier(
         (DOMAIN, entry.entry_id), entry.entry_id
     )
-    cart = entry.runtime_data.data.cart
+    coordinator = entry.runtime_data
+    data = coordinator.data
+    cart = data.cart
     avatar = next(
         (
             e.entity_id
@@ -220,7 +222,41 @@ def _account_view(hass: HomeAssistant, entry: EbagConfigEntry) -> dict[str, Any]
         # through its image proxy, the panel only shows `entity_picture` of that entity.
         "avatar_entity_id": avatar,
         "total_eur": str(cart.total_eur) if cart.total_eur is not None else None,
+        "status": _status_view(coordinator),
+        "profile": {
+            "order_count": data.profile.order_count,
+            "has_delivery_subscription": data.profile.has_delivery_subscription,
+            "unseen_notifications": data.profile.unseen_notifications,
+        },
+        "latest_order": _latest_order_view(data),
         "items": cart_as_list(cart, hass.data[DATA_BARCODES], hass.data.get(DATA_HISTORY)),
+    }
+
+
+def _status_view(coordinator: EbagDataUpdateCoordinator) -> dict[str, Any]:
+    """Whether the last poll of eBag worked, and when the data is from.
+
+    The data stays in place when a poll fails, so `ok` false means what is shown may be
+    older than `last_success`.
+    """
+    interval = coordinator.update_interval
+    return {
+        "ok": coordinator.last_update_success,
+        "last_success": coordinator.last_success.isoformat() if coordinator.last_success else None,
+        "interval_seconds": int(interval.total_seconds()) if interval else None,
+    }
+
+
+def _latest_order_view(data: EbagData) -> dict[str, Any] | None:
+    """The order with the latest shipping date, as far as the site says anything about it."""
+    order = data.latest_order
+    if order is None:
+        return None
+    return {
+        "date": order.shipping_date.isoformat() if order.shipping_date else None,
+        "time_slot": order.time_slot,
+        "total_eur": str(order.total_eur) if order.total_eur is not None else None,
+        "delivered": order.is_finished,
     }
 
 

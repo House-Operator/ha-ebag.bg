@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass
-from datetime import date, timedelta
+from datetime import UTC, date, datetime, timedelta
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
@@ -54,6 +54,7 @@ class EbagDataUpdateCoordinator(DataUpdateCoordinator[EbagData]):
             ),
         )
         self._client = client
+        self.last_success: datetime | None = None
 
     @property
     def client(self) -> EbagClient:
@@ -70,6 +71,7 @@ class EbagDataUpdateCoordinator(DataUpdateCoordinator[EbagData]):
         except EbagError as err:
             raise UpdateFailed(f"Error talking to eBag: {err}") from err
         self._update_price_history(orders, cart)
+        self.last_success = datetime.now(UTC)
         return EbagData(profile=profile, orders=tuple(orders), cart=cart)
 
     def _update_price_history(self, orders: list[OrderSummary], cart: Cart) -> None:

@@ -46,6 +46,7 @@ WS_FORGET_UNKNOWN = "ebag/forget_unknown"
 
 IMAGE_CACHE_SIZE = 256
 MAX_IMAGE_BYTES = 2_000_000
+IMAGE_CHUNK_BYTES = 65_536
 IMAGE_TIMEOUT = aiohttp.ClientTimeout(total=10)
 
 
@@ -134,12 +135,19 @@ class ProductImageView(HomeAssistantView):
                         "eBag sent %s instead of a picture for picture %s", content_type, image_id
                     )
                     raise web.HTTPNotFound
-                body = await response.content.read(MAX_IMAGE_BYTES + 1)
+                # `read(n)` returns whatever has arrived so far, which cut pictures off.
+                # Read to the end; a connection that drops early raises ClientPayloadError.
+                chunks: list[bytes] = []
+                size = 0
+                async for chunk in response.content.iter_chunked(IMAGE_CHUNK_BYTES):
+                    size += len(chunk)
+                    if size > MAX_IMAGE_BYTES:
+                        raise web.HTTPNotFound
+                    chunks.append(chunk)
+                body = b"".join(chunks)
         except (aiohttp.ClientError, TimeoutError) as err:
             _LOGGER.warning("Could not fetch picture %s from eBag: %s", image_id, err)
             raise web.HTTPBadGateway from err
-        if len(body) > MAX_IMAGE_BYTES:
-            raise web.HTTPNotFound
         return body, content_type
 
 

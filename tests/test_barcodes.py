@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import re
 from datetime import timedelta
 from pathlib import Path
@@ -9,6 +10,7 @@ from typing import Any
 from unittest.mock import MagicMock, patch
 
 import pytest
+from aiohttp import web
 from homeassistant.components import websocket_api
 from homeassistant.components.http.auth import async_sign_path
 from homeassistant.config_entries import ConfigEntryState
@@ -953,3 +955,80 @@ async def test_panel_address_changes_when_the_script_changes(
     assert second == third  # the same script keeps its address
     # The open page compares this with the version in its own address.
     assert hass.data[DATA_ASSETS_VERSION] == third.rsplit("=", 1)[1]
+
+
+async def _slow_picture_server(
+    body: bytes, *, send: int | None = None
+) -> tuple[web.AppRunner, str]:
+    """A stand-in for the site that sends a picture in several pieces, as a network does.
+
+    With `send` it promises the whole picture but stops after that many bytes.
+    """
+
+    async def picture(request: web.Request) -> web.StreamResponse:
+        response = web.StreamResponse(headers={"Content-Type": "image/webp"})
+        response.content_length = len(body)
+        await response.prepare(request)
+        data = body if send is None else body[:send]
+        for start in range(0, len(data), 1000):
+            await response.write(data[start : start + 1000])
+            await asyncio.sleep(0.02)
+        if send is not None:
+            request.transport.close()  # type: ignore[union-attr]
+        return response
+
+    app = web.Application()
+    app.router.add_get("/products/images/{image_id}/400/webp", picture)
+    runner = web.AppRunner(app)
+    await runner.setup()
+    site = web.TCPSite(runner, "127.0.0.1", 0)
+    await site.start()
+    port = site._server.sockets[0].getsockname()[1]  # type: ignore[union-attr]
+    return runner, f"http://127.0.0.1:{port}"
+
+
+async def test_a_picture_that_arrives_in_pieces_is_served_whole(
+    hass: HomeAssistant, hass_client: ClientSessionGenerator
+) -> None:
+    """One `read()` returns only what has arrived so far. A picture cut off that way was
+    cached, and the browser could not show it."""
+    picture = b"RIFF" + bytes(range(256)) * 40
+    runner, base = await _slow_picture_server(picture)
+    await async_setup_component(hass, "http", {})
+    hass.http.register_view(ProductImageView())
+    client = await hass_client()
+    try:
+        with patch(
+            "custom_components.ebag.panel.product_image_url",
+            lambda image_id: f"{base}/products/images/{image_id}/400/webp",
+        ):
+            reply = await client.get("/api/ebag/image/163422")
+            body = await reply.read()
+    finally:
+        await runner.cleanup()
+
+    assert reply.status == 200
+    assert len(body) == len(picture)
+    assert body == picture
+
+
+async def test_a_picture_cut_off_on_the_way_is_an_error_and_is_not_cached(
+    hass: HomeAssistant, hass_client: ClientSessionGenerator
+) -> None:
+    picture = b"RIFF" + bytes(range(256)) * 40
+    runner, base = await _slow_picture_server(picture, send=3000)
+    await async_setup_component(hass, "http", {})
+    view = ProductImageView()
+    hass.http.register_view(view)
+    client = await hass_client()
+    try:
+        with patch(
+            "custom_components.ebag.panel.product_image_url",
+            lambda image_id: f"{base}/products/images/{image_id}/400/webp",
+        ):
+            reply = await client.get("/api/ebag/image/163422")
+    finally:
+        await runner.cleanup()
+
+    assert reply.status == 502
+    assert 163422 not in view._cache

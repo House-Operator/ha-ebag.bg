@@ -78,6 +78,11 @@ browser:
   of items and lines and the cart total (delivery is not included). *Refresh from eBag*
   fetches the cart from the site right now instead of waiting for the next poll; the cart
   is also re-read after every change you make there.
+- **Find lines in the cart:** a search box (name, English name, product ID or barcode; every
+  word must match), a sort (as in the cart, name, line total, biggest price rise) and a
+  filter (not available, no barcode, dearer or cheaper than last time) with the number of
+  lines each would show. They only change what is listed, never the cart; *Clear cart*
+  still empties all of it.
 - **Quantities:** each line has −, +, and a quantity field. Taps are collected, so tapping
   + three times sends one request. Swipe a line to the left to remove all of it; *Undo*
   puts it back. *Remove* does the same, and *Clear cart* empties the cart.

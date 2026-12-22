@@ -43,6 +43,10 @@ export const STYLE = `
   .avatar-lg { width: 48px; height: 48px; border-radius: 50%; object-fit: cover; flex: none; background: var(--ebag-subtle); }
   .dot { display: inline-block; width: 10px; height: 10px; border-radius: 50%; margin-right: 6px; background: var(--ebag-muted); }
   .dot.ok { background: var(--ebag-success); }
+  .toolbar { display: grid; gap: var(--ebag-space-2); grid-template-columns: minmax(0, 1fr); margin: var(--ebag-space-2) 0; }
+  .toolbar input, .toolbar select { width: 100%; min-width: 0; }
+  .empty { padding: var(--ebag-space-3) 0; }
+  @media (min-width: 700px) { .toolbar { grid-template-columns: minmax(0, 2fr) minmax(0, 1fr) minmax(0, 1fr); } }
   ul.plain { list-style: none; margin: 0; padding: 0; }
   ul.plain li { border-top: 1px solid var(--ebag-border); }
   ul.plain li:first-child { border-top: 0; }

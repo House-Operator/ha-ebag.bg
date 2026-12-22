@@ -238,3 +238,42 @@ async def test_cart_change_signs_in_again_when_the_session_expired(
 
     assert site.login_count == 2
     assert len(site.posts) == 1
+
+
+async def test_cart_is_read_after_a_page_request_when_the_site_needs_one(
+    fake_ebag, http_session, clock
+) -> None:
+    site, url = fake_ebag
+    site.cart_needs_page_view = True
+    client = _client(http_session, url, clock)
+    await client.async_login()
+
+    cart = await client.async_get_cart()
+
+    assert cart.item_count == 3
+    assert site.page_views == {"session-1": ["/"]}
+
+
+async def test_empty_cart_answer_is_accepted_after_both_pages(
+    fake_ebag, http_session, clock
+) -> None:
+    site, url = fake_ebag
+    site.cart_needs_page_view = True
+    site.cart_body = '{"id": null, "currency": null, "items": []}'
+    client = _client(http_session, url, clock)
+    await client.async_login()
+
+    cart = await client.async_get_cart()
+
+    assert cart.item_count == 0
+    assert site.page_views == {"session-1": ["/", "/cart/"]}
+
+
+async def test_no_page_request_when_the_cart_is_found(fake_ebag, http_session, clock) -> None:
+    site, url = fake_ebag
+    client = _client(http_session, url, clock)
+    await client.async_login()
+
+    await client.async_get_cart()
+
+    assert site.page_views == {}

@@ -86,6 +86,12 @@ browser:
   An unknown barcode asks which product it is: pick a line of the cart, or type a product
   ID (for example `414458`); after mapping it, the same sheet opens. *Map later* leaves it
   for the *Barcodes* page.
+- **Nothing is added without your confirmation.** The Scanner page shows where it is
+  (looking up, waiting for your confirmation, adding, added, failed, cancelled). A scan or
+  a product ID only shows the product; the cart changes when you press *Add to cart*. A
+  failed add is shown with *Try again*, which asks you to confirm again; it is never retried
+  by itself. Cancelling, leaving the page and switching account drop whatever was waiting.
+  The rules and states are in [docs/scan-flow.md](docs/scan-flow.md).
 - **Add by product ID:** type an ID, check the product, choose the quantity.
 - **Four pages**, chosen in the bar at the top (a column on the left on wide screens):
   *Overview* (whether eBag answered at the last check and when the data is from, what

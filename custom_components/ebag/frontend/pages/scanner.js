@@ -2,12 +2,13 @@
  * the unknown-barcode chooser and add by product ID. */
 
 import { formatQuantity, roundQuantity } from "../lib/format.js";
+import { STATE } from "../lib/scan-flow.js";
 import { el } from "../components/dom.js";
 import { trendLine } from "../components/trend.js";
 
 export function addSheet(app) {
-  const { product, quantity, inCart, barcode, note } = app._add;
-  const card = el("div", { class: "card sheet" });
+  const { product, quantity, inCart, barcode, note, error, busy } = app._add;
+  const card = el("section", { class: "card sheet", aria: { label: "Confirm the product" } });
   const meta = [product.price_eur ? `${product.price_eur} EUR` : null, product.unit_weight_text]
     .filter(Boolean)
     .join(" · ");
@@ -28,25 +29,26 @@ export function addSheet(app) {
     type: "text",
     inputMode: "decimal",
     value: String(quantity),
-    oninput: (ev) => {
-      app._add.quantity = ev.target.value;
-    },
+    id: "ebag-add-quantity",
+    disabled: busy,
+    oninput: (ev) => app._setAddQuantity(ev.target.value),
   });
-  input.addEventListener("keydown", (ev) => ev.key === "Enter" && app._confirmAdd());
+  input.addEventListener("keydown", (ev) => ev.key === "Enter" && !busy && app._confirmAdd());
   const step = (delta) => () => {
     const current = Number(String(app._add.quantity).replace(",", ".")) || 0;
-    app._add.quantity = String(Math.max(1, roundQuantity(current + delta)));
-    app._render();
+    app._setAddQuantity(String(Math.max(1, roundQuantity(current + delta))), { render: true });
   };
   card.append(
     el("div", { class: "item" }, app._thumb(product.image_id), info),
     el("h2", { textContent: "How many?" }),
-    el("div", { class: "row stepper" }, app._button("−", step(-1), "", true), input, app._button("+", step(1), "", true)),
+    el("div", { class: "row stepper" }, app._button("−", step(-1), "", !busy), input, app._button("+", step(1), "", !busy)),
+    ...(error ? [el("div", { class: "status error", role: "alert", textContent: error.message })] : []),
     el(
       "div",
       { class: "row" },
-      app._button("Add to cart", () => app._confirmAdd(), "primary"),
-      app._button("Cancel", () => app._closeAdd(), "", true)
+      app._button(busy ? "Adding…" : "Add to cart", () => app._confirmAdd(), "primary"),
+      // Once the request is on its way to eBag it cannot be taken back.
+      app._button("Cancel", () => app._cancelFlow(), "", !busy)
     )
   );
   return card;
@@ -56,6 +58,7 @@ export function scanCard(app, keepVideo) {
   const card = el("div", { class: "card" }, el("h2", {
     textContent: app._view === "barcodes" ? "Scan a barcode to map it" : "Scan a barcode",
   }));
+  if (app._view === "scanner" && !app._pendingMap) card.append(flowState(app));
   const native = app._native;
 
   if (app._stream) {
@@ -179,13 +182,47 @@ export function unknownChooser(app) {
   box.append(
     el("div", { class: "row" }, id, app._button("Map", () => id.value && app._mapAndAdd(barcode, id.value), "primary")),
     el("div", { class: "hint", textContent: "Not now? It stays on the Barcodes page to be mapped later." }),
-    el("div", { class: "row" }, app._button("Map later", () => {
-      app._unknown = null;
-      app._render();
-      app._resumeScanning();
-    }, "", true))
+    el("div", { class: "row" }, app._button("Map later", () => app._cancelFlow(), "", true))
   );
   return box;
+}
+
+const STATE_TEXT = {
+  [STATE.IDLE]: "Ready. Nothing is added until you confirm it.",
+  [STATE.SCANNING]: "Scanning. Nothing is added until you confirm it.",
+  [STATE.IDENTIFYING]: "Looking the product up…",
+  [STATE.UNMAPPED]: "This barcode is not mapped. Choose its product.",
+  [STATE.AWAITING]: "Waiting for your confirmation. Nothing is added yet.",
+  [STATE.ADDING]: "Adding to the cart…",
+  [STATE.SUCCESS]: "Added to the cart.",
+  [STATE.FAILED]: "Something went wrong. Nothing was added.",
+  [STATE.CANCELLED]: "Cancelled. Nothing was added.",
+};
+
+/* Says where the scan flow is, so the person always knows whether anything was added. */
+export function flowState(app) {
+  const state = app._flow.state;
+  const text = state === STATE.FAILED && app._flow.context.failedWhile === "add"
+    ? "The product could not be added."
+    : STATE_TEXT[state];
+  return el("div", { class: `flow-state ${state}`, role: "status", textContent: text });
+}
+
+/* A failed lookup or add, with what the person can do. Never retried by itself. */
+export function failedCard(app) {
+  const { state, context } = app._flow;
+  if (state !== STATE.FAILED || context.error?.kind === "misread") return null;
+  const adding = context.failedWhile === "add";
+  return el("section", { class: "card failure", aria: { label: "Failed" } },
+    el("h2", { textContent: adding ? "Could not add the product" : "Could not find the product" }),
+    ...(adding && context.product ? [el("div", { class: "name", textContent: `${context.product.product_id} · ${context.product.name}` })] : []),
+    el("div", { class: "status error", role: "alert", textContent: context.error.message }),
+    el("div", { class: "hint", textContent: adding ? "It was not added. Try again asks you to confirm first." : "Nothing was added." }),
+    el("div", { class: "row" },
+      app._button(adding ? "Try again" : "Scan again", () => app._retryFlow(), "primary", true),
+      app._button("Dismiss", () => app._cancelFlow(), "", true)
+    )
+  );
 }
 
 export function productCard(app) {
@@ -201,7 +238,7 @@ export function productCard(app) {
     const id = app._productDraft.trim();
     if (!/^\d+$/.test(id)) return app._setStatus("A product ID is a number.", "error");
     app._productDraft = "";
-    return app._act(() => app._openAdd(id));
+    return app._lookupProduct(id);
   };
   input.addEventListener("keydown", (ev) => ev.key === "Enter" && lookup());
   return el("div", { class: "card" },
@@ -214,6 +251,8 @@ export function productCard(app) {
 export function scannerPage(app, keepVideo) {
   const parts = [];
   if (app._add) parts.push(addSheet(app));
+  const failure = failedCard(app);
+  if (failure) parts.push(failure);
   parts.push(scanCard(app, keepVideo), productCard(app));
   return parts;
 }

@@ -1,0 +1,136 @@
+{
+  "order": {},
+  "addition_details": {},
+  "missing_items": [],
+  "grouped_items": [
+    {
+      "group_name": "Salads",
+      "group_items": [
+        {
+          "has_changed_quantity": false,
+          "product_saved_name": "Салата Кенар Руска с Шунка",
+          "product": {
+            "id": 4618,
+            "is_visible_for_user": true,
+            "url_slug": "x",
+            "main_image_id": 178320,
+            "name": "Салата Кенар Руска с Шунка",
+            "unit_weight_text": "250 г",
+            "is_frozen": false,
+            "is_cooled": false
+          },
+          "product_saved": {
+            "id": 4618,
+            "product_code": "4618",
+            "name_bg": "Салата Кенар Руска с Шунка",
+            "name_en": "Салата Кенар Руска с Шунка EN",
+            "current_price_eur": "0.00"
+          },
+          "picking_info": {},
+          "quantity": "2.000",
+          "user_quantity": null,
+          "price": "7.00",
+          "price_eur": "3.58",
+          "regular_price": "7.00",
+          "regular_price_eur": "3.58",
+          "bundle_items": []
+        },
+        {
+          "has_changed_quantity": false,
+          "product_saved_name": "Coca-Cola без Захар Zero",
+          "product": {
+            "id": 4108,
+            "is_visible_for_user": true,
+            "url_slug": "x",
+            "main_image_id": 101,
+            "name": "Coca-Cola без Захар Zero",
+            "unit_weight_text": "2 л",
+            "is_frozen": false,
+            "is_cooled": false
+          },
+          "product_saved": {
+            "id": 4108,
+            "product_code": "4108",
+            "name_bg": "Coca-Cola без Захар Zero",
+            "name_en": "Coca-Cola без Захар Zero EN",
+            "current_price_eur": "0.00"
+          },
+          "picking_info": {},
+          "quantity": "1.000",
+          "user_quantity": null,
+          "price": "2.72",
+          "price_eur": "1.39",
+          "regular_price": "2.72",
+          "regular_price_eur": "1.39",
+          "bundle_items": []
+        }
+      ]
+    },
+    {
+      "group_name": "Meat",
+      "group_items": [
+        {
+          "has_changed_quantity": false,
+          "product_saved_name": "Шунка на килограм",
+          "product": {
+            "id": 7,
+            "is_visible_for_user": true,
+            "url_slug": "x",
+            "main_image_id": 7007,
+            "name": "Шунка на килограм",
+            "unit_weight_text": "~ 500 г / бр",
+            "is_frozen": false,
+            "is_cooled": false
+          },
+          "product_saved": {
+            "id": 7,
+            "product_code": "7",
+            "name_bg": "Шунка на килограм",
+            "name_en": "Шунка на килограм EN",
+            "current_price_eur": "0.00"
+          },
+          "picking_info": {},
+          "quantity": "0.665",
+          "user_quantity": null,
+          "price": "15.98",
+          "price_eur": "8.17",
+          "regular_price": "19.17",
+          "regular_price_eur": "9.80",
+          "bundle_items": []
+        },
+        {
+          "has_changed_quantity": false,
+          "product_saved_name": "Тест продукт",
+          "product": {
+            "id": 999,
+            "is_visible_for_user": true,
+            "url_slug": "x",
+            "main_image_id": null,
+            "name": "Тест продукт",
+            "unit_weight_text": "1 бр.",
+            "is_frozen": false,
+            "is_cooled": false
+          },
+          "product_saved": {
+            "id": 999,
+            "product_code": "999",
+            "name_bg": "Тест продукт",
+            "name_en": "Тест продукт EN",
+            "current_price_eur": "0.00"
+          },
+          "picking_info": {},
+          "quantity": "4.000",
+          "user_quantity": null,
+          "price": "62.51",
+          "price_eur": "31.96",
+          "regular_price": "62.51",
+          "regular_price_eur": "31.96",
+          "bundle_items": []
+        }
+      ]
+    }
+  ],
+  "overall_final_amount": "88.20",
+  "overall_final_amount_eur": "45.10",
+  "total_price_paid_all_orders_eur": "45.10"
+}

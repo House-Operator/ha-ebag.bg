@@ -215,6 +215,26 @@
           "description": "The code to forget."
         }
       }
+    },
+    "import_orders": {
+      "name": "Read order history",
+      "description": "Reads the delivered orders of every eBag account into the price history: the products bought and what each cost. New orders are also read by themselves. Reading many orders takes a few minutes.",
+      "fields": {
+        "full": {
+          "name": "Read every page again",
+          "description": "Go through all pages of the order list, not only until the first page with nothing new. Orders already read are not fetched again."
+        }
+      }
+    },
+    "price_history": {
+      "name": "Price history of a product",
+      "description": "Returns what is known about a product bought before: its name, the last price paid and every price recorded.",
+      "fields": {
+        "product_id": {
+          "name": "Product ID",
+          "description": "The eBag product number, as in the product's address on the website."
+        }
+      }
     }
   }
 }

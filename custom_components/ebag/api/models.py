@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import date
-from decimal import Decimal, InvalidOperation
+from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 from typing import Any
 
 from .exceptions import EbagParseError
@@ -20,6 +20,14 @@ def product_image_url(image_id: int) -> str:
     not the product's. With a product id the site answers with a grey placeholder.
     """
     return f"{SITE_URL}/products/images/{image_id}/{PRODUCT_IMAGE_SIZE}/webp"
+
+
+# Bulgaria's fixed conversion rate and the day the euro replaced the lev.
+BGN_PER_EUR = Decimal("1.95583")
+EURO_SINCE = date(2026, 1, 1)
+ORDER_FINISHED = 4  # `order_status` of a delivered order
+CENT = Decimal("0.01")
+UNIT_PRICE = Decimal("0.0001")
 
 
 def _as_dict(raw: Any, what: str) -> dict[str, Any]:
@@ -91,6 +99,23 @@ class OrderSummary:
     shipping_date: date | None
     time_slot: str | None
     total_eur: Decimal | None
+    status: int | None = None
+
+    @property
+    def is_finished(self) -> bool:
+        """Whether the order was delivered, so its lines will not change any more."""
+        return self.status == ORDER_FINISHED
+
+    @property
+    def key(self) -> str | None:
+        """What identifies the order in the price history: its date and total.
+
+        The site's own id is encrypted and not known to stay the same between sessions,
+        so it is not used to tell whether an order was read before.
+        """
+        if self.shipping_date is None or self.total_eur is None:
+            return None
+        return f"{self.shipping_date.isoformat()}|{self.total_eur}"
 
     @classmethod
     def from_api(cls, raw: Any) -> OrderSummary:
@@ -104,7 +129,137 @@ class OrderSummary:
             shipping_date=_date(order.get("shipping_date")),
             time_slot=_text(order.get("time_slot_display")),
             total_eur=_amount(order.get("final_amount_eur")),
+            status=order["order_status"] if isinstance(order.get("order_status"), int) else None,
         )
+
+
+@dataclass(frozen=True, slots=True)
+class OrderPage:
+    """One page of the order list."""
+
+    orders: list[OrderSummary]
+    page: int
+    pages: int
+
+
+@dataclass(frozen=True, slots=True)
+class OrderLine:
+    """One product of a delivered order, with what it cost."""
+
+    product_id: int
+    name: str
+    name_en: str | None
+    image_id: int | None
+    unit_weight_text: str | None
+    quantity: Decimal
+    total_eur: Decimal
+    unit_price_eur: Decimal
+    regular_unit_price_eur: Decimal | None
+
+    @property
+    def was_discounted(self) -> bool:
+        """Whether the product was cheaper than its regular price on that day."""
+        return (
+            self.regular_unit_price_eur is not None
+            and self.regular_unit_price_eur > self.unit_price_eur
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class OrderDetail:
+    """The products of one order, from `/orders/{id}/details/json`.
+
+    On the site a line's `price` and `price_eur` are what the whole line cost (the
+    quantity times the unit price; for weighed products the quantity is the weight
+    picked), and the lines add up to the order's final amount. The price of one unit
+    is therefore the line's price divided by its quantity.
+    """
+
+    shipping_date: date | None
+    final_amount_eur: Decimal | None
+    lines: tuple[OrderLine, ...]
+
+    @property
+    def lines_total_eur(self) -> Decimal:
+        """The sum of the lines; equals the order's final amount when every line was read."""
+        return sum((line.total_eur for line in self.lines), Decimal(0))
+
+    @classmethod
+    def from_api(cls, raw: Any, shipping_date: date | None) -> OrderDetail:
+        """Build from the detail response of an order that shipped on `shipping_date`."""
+        detail = _as_dict(raw, "Order detail")
+        groups = detail.get("grouped_items")
+        if not isinstance(groups, list):
+            raise EbagParseError("Missing 'grouped_items' in the order detail")
+        lines = []
+        for group in groups:
+            entries = group.get("group_items") if isinstance(group, dict) else None
+            for entry in entries if isinstance(entries, list) else []:
+                line = _order_line(entry, shipping_date)
+                if line is not None:
+                    lines.append(line)
+        return cls(
+            shipping_date=shipping_date,
+            final_amount_eur=_amount(detail.get("overall_final_amount_eur")),
+            lines=tuple(lines),
+        )
+
+
+def _order_line(raw: Any, shipping_date: date | None) -> OrderLine | None:
+    """One line of an order; None when it has no usable product, quantity or price."""
+    if not isinstance(raw, dict):
+        return None
+    live = raw["product"] if isinstance(raw.get("product"), dict) else {}
+    saved = raw["product_saved"] if isinstance(raw.get("product_saved"), dict) else {}
+    product_id = _positive_int(live.get("id")) or _positive_int(saved.get("id"))
+    quantity = _amount(raw.get("quantity"))
+    total = _line_total_eur(raw, "price", shipping_date)
+    if product_id is None or quantity is None or quantity <= 0 or total is None:
+        return None
+    regular = _line_total_eur(raw, "regular_price", shipping_date)
+    name = (
+        _text(live.get("name"))
+        or _text(raw.get("product_saved_name"))
+        or _text(saved.get("name_bg"))
+        or _text(saved.get("name_en"))
+        or str(product_id)
+    )
+    return OrderLine(
+        product_id=product_id,
+        name=name,
+        name_en=_text(saved.get("name_en")),
+        image_id=_image_id(live),
+        unit_weight_text=_text(live.get("unit_weight_text")),
+        quantity=quantity,
+        total_eur=total.quantize(CENT, ROUND_HALF_UP),
+        unit_price_eur=(total / quantity).quantize(UNIT_PRICE, ROUND_HALF_UP),
+        regular_unit_price_eur=(
+            (regular / quantity).quantize(UNIT_PRICE, ROUND_HALF_UP)
+            if regular is not None
+            else None
+        ),
+    )
+
+
+def _positive_int(value: Any) -> int | None:
+    if isinstance(value, str) and value.isascii() and value.isdigit():
+        value = int(value)
+    return value if isinstance(value, int) and not isinstance(value, bool) and value > 0 else None
+
+
+def _line_total_eur(raw: dict[str, Any], field: str, shipping_date: date | None) -> Decimal | None:
+    """What a line cost in euro, at full precision.
+
+    The site shows euro prices next to lev (BGN) ones, converted at the fixed rate and
+    rounded to the cent. Before the euro replaced the lev the shop's own price was the
+    leva one, so for those orders it is converted back: that is the amount that was
+    charged, without the second rounding.
+    """
+    eur = _amount(raw.get(f"{field}_eur"))
+    bgn = _amount(raw.get(field))
+    if bgn is not None and shipping_date is not None and shipping_date < EURO_SINCE:
+        return bgn / BGN_PER_EUR
+    return eur if eur is not None else (bgn / BGN_PER_EUR if bgn is not None else None)
 
 
 def _image_id(product: dict[str, Any]) -> int | None:

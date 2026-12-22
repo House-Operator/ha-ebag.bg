@@ -19,6 +19,8 @@ from pytest_homeassistant_custom_component.common import MockConfigEntry
 from custom_components.ebag.api import (
     Cart,
     EbagNotFoundError,
+    OrderDetail,
+    OrderPage,
     OrderSummary,
     Product,
     Profile,
@@ -31,6 +33,7 @@ from custom_components.ebag.const import (
     CONF_SESSION_ID,
     DOMAIN,
 )
+from custom_components.ebag.history import DATA_HISTORY, PriceHistory
 
 FIXTURES = Path(__file__).parent / "fixtures"
 
@@ -69,6 +72,20 @@ def barcode_store(hass: HomeAssistant) -> BarcodeStore:
     return store
 
 
+@pytest.fixture(autouse=True)
+def price_history(hass: HomeAssistant) -> PriceHistory:
+    """The price history that `async_setup` would create, for tests that skip it."""
+    hass.data[DATA_HISTORY] = history = PriceHistory(hass)
+    return history
+
+
+@pytest.fixture(autouse=True)
+def no_pause_between_orders() -> Iterator[None]:
+    """Reading orders waits between requests; tests do not."""
+    with patch("custom_components.ebag.order_import.IMPORT_PAUSE_SECONDS", 0):
+        yield
+
+
 PRODUCTS = {
     414458: {
         "id": 414458,
@@ -100,6 +117,7 @@ class FakeEbag:
         self.seen_headers: list[dict[str, str]] = []
         self.cart = load_fixture("cart_filled.json")
         self.posts: list[tuple[str, dict[str, str]]] = []
+        self.detail_requests: list[str] = []
         self._issued = 0
 
     def expire_sessions(self) -> None:
@@ -118,6 +136,7 @@ class FakeEbag:
         app.router.add_post("/login/complete", self._login)
         app.router.add_get("/user/json", self._user)
         app.router.add_get("/orders/list/json", self._orders)
+        app.router.add_get("/orders/{order_id}/details/json", self._order_detail)
         app.router.add_get("/cart/json", self._cart)
         app.router.add_get("/products/{product_id}/json", self._product)
         for action in ("add", "update", "remove", "clear"):
@@ -164,8 +183,15 @@ class FakeEbag:
             return web.Response(status=self.orders_status)
         if not self.is_signed_in(request):
             return web.json_response({"detail": "no credentials"}, status=403)
-        assert request.query["page"] == "1"
+        if request.query["page"] != "1":
+            return web.json_response({"count": 3, "results": []})
         return web.json_response(load_fixture("orders.json"))
+
+    async def _order_detail(self, request: web.Request) -> web.Response:
+        if not self.is_signed_in(request):
+            return web.json_response({"detail": "no credentials"}, status=403)
+        self.detail_requests.append(request.match_info["order_id"])
+        return web.json_response(load_fixture("order_detail.json"))
 
     async def _cart(self, request: web.Request) -> web.Response:
         if self.cart_body is not None:
@@ -272,6 +298,13 @@ def make_client_mock() -> MagicMock:
     instance.async_get_profile = AsyncMock(return_value=make_profile())
     instance.async_get_orders = AsyncMock(
         return_value=[OrderSummary.from_api(o) for o in load_fixture("orders.json")["results"]]
+    )
+    # No pages: reading the order history is tested on its own.
+    instance.async_get_order_page = AsyncMock(return_value=OrderPage(orders=[], page=1, pages=1))
+    instance.async_get_order_detail = AsyncMock(
+        side_effect=lambda order: OrderDetail.from_api(
+            load_fixture("order_detail.json"), order.shipping_date
+        )
     )
     instance.async_get_cart = AsyncMock(
         return_value=Cart.from_api(load_fixture("cart_filled.json"))

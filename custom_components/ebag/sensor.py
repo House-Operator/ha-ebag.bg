@@ -22,6 +22,7 @@ from .barcodes import DATA_BARCODES, BarcodeStore
 from .cart_view import cart_as_list
 from .coordinator import EbagConfigEntry, EbagData, EbagDataUpdateCoordinator
 from .entity import EbagEntity
+from .history import DATA_HISTORY, PriceHistory
 
 CURRENCY = "EUR"
 
@@ -31,7 +32,9 @@ class EbagSensorEntityDescription(SensorEntityDescription):
     """Describes an eBag sensor."""
 
     value_fn: Callable[[EbagData], Any]
-    attributes_fn: Callable[[EbagData, BarcodeStore], dict[str, Any]] | None = None
+    attributes_fn: (
+        Callable[[EbagData, BarcodeStore, PriceHistory | None], dict[str, Any]] | None
+    ) = None
 
 
 def _latest_order_date(data: EbagData) -> date | None:
@@ -49,8 +52,10 @@ def _latest_order_total(data: EbagData) -> Decimal | None:
     return order.total_eur if order else None
 
 
-def _cart_attributes(data: EbagData, barcodes: BarcodeStore) -> dict[str, Any]:
-    return {"items": cart_as_list(data.cart, barcodes)}
+def _cart_attributes(
+    data: EbagData, barcodes: BarcodeStore, history: PriceHistory | None
+) -> dict[str, Any]:
+    return {"items": cart_as_list(data.cart, barcodes, history)}
 
 
 SENSORS: tuple[EbagSensorEntityDescription, ...] = (
@@ -138,4 +143,6 @@ class EbagSensor(EbagEntity, SensorEntity):
         attributes_fn = self.entity_description.attributes_fn
         if attributes_fn is None:
             return None
-        return attributes_fn(self.coordinator.data, self.hass.data[DATA_BARCODES])
+        return attributes_fn(
+            self.coordinator.data, self.hass.data[DATA_BARCODES], self.hass.data.get(DATA_HISTORY)
+        )

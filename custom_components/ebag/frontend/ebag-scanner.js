@@ -103,6 +103,10 @@ const STYLE = `
   .nopic { width: 100%; height: 100%; display: flex; align-items: center; justify-content: center;
     color: var(--error-color, #b00020); font-weight: 700; }
   .avatar { width: 40px; height: 40px; border-radius: 50%; object-fit: cover; flex: none; }
+  .trend { font-size: 13px; font-weight: 500; }
+  .trend.higher { color: var(--error-color, #b00020); }
+  .trend.lower { color: var(--success-color, #2e7d32); }
+  .trend.same { color: var(--secondary-text-color); font-weight: 400; }
   .item .code { font-family: monospace; }
   input.qty { flex: 0 1 80px; min-width: 60px; text-align: center; }
   button:disabled, input:disabled, select:disabled { opacity: .5; }
@@ -1196,10 +1200,19 @@ class EbagScanner extends HTMLElement {
   _updateFooter() {
     if (!this._footerEl) return;
     const { shown, failed } = this._pictures;
-    this._footerEl.textContent = [
+    const history = this._overview?.history;
+    const parts = [
       `Panel ${this._scriptVersion() ?? "version unknown"}`,
       `pictures: ${shown.size} shown, ${failed.size} failed`,
-    ].join(" · ");
+    ];
+    if (history) {
+      parts.push(
+        history.importing
+          ? `price history: reading orders… (${history.orders} read)`
+          : `price history: ${history.orders} orders, ${history.products} products`
+      );
+    }
+    this._footerEl.textContent = parts.join(" · ");
   }
 
   _tabs() {
@@ -1291,6 +1304,25 @@ class EbagScanner extends HTMLElement {
     return (id && this._hass?.states?.[id]?.attributes?.entity_picture) || null;
   }
 
+  /* Says whether the current price is higher or lower than when the product was last
+   * bought. The current price is always eBag's; the earlier one is from the order history. */
+  _trendLine(trend) {
+    if (!trend) return null;
+    const diff = Math.abs(Number(trend.diff_eur)).toFixed(2);
+    const since = `${trend.last_paid_eur} EUR on ${trend.last_paid_date}`;
+    const text = {
+      higher: `▲ ${diff} EUR dearer than last time (${since})`,
+      lower: `▼ ${diff} EUR cheaper than last time (${since})`,
+      same: `Same price as last time (${since})`,
+    }[trend.direction];
+    const percent = trend.direction === "same" ? "" : ` (${trend.diff_percent > 0 ? "+" : ""}${trend.diff_percent}%)`;
+    return this._el("div", {
+      class: `trend ${trend.direction}`,
+      textContent: text + percent,
+      title: `Lowest known ${trend.lowest_eur} EUR, highest ${trend.highest_eur} EUR`,
+    });
+  }
+
   _addSheet() {
     const { product, quantity, inCart, barcode, note } = this._add;
     const card = this._el("div", { class: "card sheet" });
@@ -1301,6 +1333,8 @@ class EbagScanner extends HTMLElement {
       this._el("div", { class: "name", textContent: `${product.product_id} · ${product.name}` }),
       this._el("div", { class: "meta", textContent: meta })
     );
+    const trend = this._trendLine(product.price_trend);
+    if (trend) info.append(trend);
     if (!product.available) {
       info.append(this._el("div", { class: "unavailable", textContent: "Currently not available at eBag" }));
     }
@@ -1595,6 +1629,8 @@ class EbagScanner extends HTMLElement {
       this._el("div", { class: "meta", textContent: meta }),
       this._el("div", { class: "meta", textContent: item.barcode ? `Barcode ${item.barcodes.join(", ")}` : "No barcode" })
     );
+    const trend = this._trendLine(item.price_trend);
+    if (trend) info.append(trend);
     if (!item.available) info.append(this._el("div", { class: "unavailable", textContent: "Not available" }));
 
     const quantity = this._el("input", {

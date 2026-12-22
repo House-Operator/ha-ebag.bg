@@ -147,6 +147,32 @@ screens (for example no totals), clear the app's cache: in the Home Assistant ap
 *Settings → Companion App → Debugging → Reset frontend cache*, or on Android *Settings →
 Companion app → Troubleshooting → Reset frontend cache*.
 
+### Order history and price history
+
+eBag's delivered orders are read into a product database and a price history, so the cart
+can say whether a product is dearer or cheaper than the last time you bought it. The current
+price always comes from eBag; the history is only what it is compared with.
+
+- **Reading the orders:** the first time, every page of the order list is read, one order
+  at a time with a short pause (about 160 orders take a few minutes; it runs in the
+  background and continues where it stopped after a restart). After that only new delivered
+  orders are read, as soon as the account's next refresh sees them. The action
+  `ebag.import_orders` reads them now (`full` goes through every page again). Orders before
+  the euro are converted back from the lev they were paid in, at the fixed rate, so old and
+  new prices compare.
+- **What is kept**, in Home Assistant's storage (`.storage/ebag.history`): for each product
+  its name, picture, how often and how much of it you bought, and the first and last order;
+  and the price of one unit in each order (a line's price divided by its quantity, which also
+  works for weighed products), plus the price each cart showed when it changed.
+- **Higher or lower:** each cart line (and the product sheet) compares the current unit price
+  with the one paid in the last order that had the product, in cents: *▲ 0.20 EUR dearer than
+  last time (1.79 EUR on 2026-12-10)*, *▼ cheaper*, or *same price*. Hovering shows the lowest
+  and highest price known. The cart sensor has the same data as `price_trend` on every line.
+- `ebag.price_history` (product ID) returns the product, the last price paid and every price
+  recorded, for dashboards and automations.
+- The history is shared by all accounts, so a product bought through one account is
+  compared with what any account paid for it.
+
 ### Managing mappings
 
 *Settings → Devices & services → eBag → Configure* offers *Map a barcode to a product*

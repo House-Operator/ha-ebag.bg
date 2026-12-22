@@ -22,6 +22,8 @@ from .barcodes import (
 )
 from .const import DOMAIN, EVENT_UNKNOWN_BARCODE
 from .coordinator import EbagConfigEntry
+from .history import DATA_HISTORY
+from .order_import import async_import_orders
 
 # Scanning the same barcode again for the same account within this many seconds does
 # nothing: a camera reads a code many times a second, and a shortcut can fire twice.
@@ -39,6 +41,8 @@ SERVICE_CLEAR_CART = "clear_cart"
 SERVICE_SCAN_BARCODE = "scan_barcode"
 SERVICE_MAP_BARCODE = "map_barcode"
 SERVICE_UNMAP_BARCODE = "unmap_barcode"
+SERVICE_IMPORT_ORDERS = "import_orders"
+SERVICE_PRICE_HISTORY = "price_history"
 
 _PRODUCT_ID = {vol.Required(ATTR_PRODUCT_ID): cv.positive_int}
 _QUANTITY = vol.All(vol.Coerce(float), vol.Range(min=0, min_included=False))
@@ -113,6 +117,20 @@ def async_register_services(hass: HomeAssistant) -> None:
         _async_map_barcode,
         schema=vol.Schema({vol.Required(ATTR_BARCODE): _BARCODE, **_PRODUCT_ID}),
         supports_response=SupportsResponse.OPTIONAL,
+    )
+    hass.services.async_register(
+        DOMAIN,
+        SERVICE_IMPORT_ORDERS,
+        _async_import_orders,
+        schema=vol.Schema({vol.Optional("full", default=False): cv.boolean}),
+        supports_response=SupportsResponse.OPTIONAL,
+    )
+    hass.services.async_register(
+        DOMAIN,
+        SERVICE_PRICE_HISTORY,
+        _async_price_history,
+        schema=vol.Schema(_PRODUCT_ID),
+        supports_response=SupportsResponse.ONLY,
     )
     hass.services.async_register(
         DOMAIN,
@@ -222,6 +240,45 @@ async def async_map_barcode(hass: HomeAssistant, barcode: str, product_id: int) 
         raise HomeAssistantError(f"eBag request failed: {err}") from err
     _refresh_cart_views(hass)
     return mapping
+
+
+async def _async_import_orders(call: ServiceCall) -> dict[str, Any]:
+    """Read the delivered orders of every loaded account into the price history."""
+    hass = call.hass
+    entries = _loaded_entries(hass)
+    if not entries:
+        raise ServiceValidationError("Set up and load an eBag account first.")
+    totals = {"imported": 0, "already_known": 0, "failed": 0, "not_delivered": 0}
+    for entry in entries:
+        try:
+            result = await async_import_orders(
+                hass,
+                entry.runtime_data.client,
+                hass.data[DATA_HISTORY],
+                full=call.data["full"],
+                on_change=entry.runtime_data.async_update_listeners,
+            )
+        except EbagAuthError as err:
+            entry.async_start_reauth(hass)
+            raise HomeAssistantError("eBag rejected the stored credentials") from err
+        except EbagError as err:
+            raise HomeAssistantError(f"eBag request failed: {err}") from err
+        for key, value in result.as_dict().items():
+            totals[key] += value
+    return totals
+
+
+async def _async_price_history(call: ServiceCall) -> dict[str, Any]:
+    """The prices known for a product, and what is known about buying it."""
+    history = call.hass.data[DATA_HISTORY]
+    product_id = call.data[ATTR_PRODUCT_ID]
+    product = history.product(product_id)
+    last = history.last_paid(product_id)
+    return {
+        "product": product.as_dict() if product else None,
+        "last_paid": last.as_dict() if last else None,
+        "prices": [point.as_dict() for point in history.points(product_id)],
+    }
 
 
 async def _async_unmap_barcode(call: ServiceCall) -> dict[str, Any]:

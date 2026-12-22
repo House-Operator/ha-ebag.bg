@@ -13,6 +13,8 @@ from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, Upda
 
 from .api import Cart, EbagAuthError, EbagClient, EbagError, OrderSummary, Profile
 from .const import CONF_SCAN_INTERVAL, DEFAULT_SCAN_INTERVAL, DOMAIN
+from .history import DATA_HISTORY
+from .order_import import async_import_orders, has_unread_orders, is_importing
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -67,4 +69,26 @@ class EbagDataUpdateCoordinator(DataUpdateCoordinator[EbagData]):
             raise ConfigEntryAuthFailed("eBag rejected the stored credentials") from err
         except EbagError as err:
             raise UpdateFailed(f"Error talking to eBag: {err}") from err
+        self._update_price_history(orders, cart)
         return EbagData(profile=profile, orders=tuple(orders), cart=cart)
+
+    def _update_price_history(self, orders: list[OrderSummary], cart: Cart) -> None:
+        """Note today's cart prices, and read delivered orders the history does not have."""
+        history = self.hass.data.get(DATA_HISTORY)
+        if history is None:
+            return
+        for item in cart.items:
+            history.observe(item.product_id, item.unit_price_eur)
+        if has_unread_orders(history, orders) and not is_importing(self.hass):
+            self.config_entry.async_create_background_task(
+                self.hass, self._async_import_orders(), f"{DOMAIN} order history"
+            )
+
+    async def _async_import_orders(self) -> None:
+        history = self.hass.data[DATA_HISTORY]
+        try:
+            await async_import_orders(
+                self.hass, self._client, history, on_change=self.async_update_listeners
+            )
+        except EbagError as err:
+            _LOGGER.warning("Could not read the order history: %s", err)

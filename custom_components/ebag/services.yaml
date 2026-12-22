@@ -108,3 +108,20 @@ unmap_barcode:
       example: "3800123456789"
       selector:
         text:
+
+import_orders:
+  fields:
+    full:
+      default: false
+      selector:
+        boolean:
+
+price_history:
+  fields:
+    product_id:
+      required: true
+      example: 414458
+      selector:
+        number:
+          min: 1
+          mode: box

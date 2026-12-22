@@ -13,6 +13,7 @@ from .api import Credentials, EbagClient
 from .barcodes import DATA_BARCODES, BarcodeStore
 from .const import CONF_OTP_SECRET, CONF_SESSION_ID, DOMAIN, PLATFORMS
 from .coordinator import EbagConfigEntry, EbagDataUpdateCoordinator
+from .history import DATA_HISTORY, PriceHistory
 from .panel import async_register_panel, async_remove_panel, async_setup_frontend
 from .services import async_register_services
 from .session_store import ConfigEntrySessionStore
@@ -21,10 +22,13 @@ CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
 
 
 async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
-    """Set up what is shared by all accounts: services, barcode mappings, the panel files."""
+    """Set up what is shared by all accounts: services, barcodes, price history, panel files."""
     barcodes = BarcodeStore(hass)
     await barcodes.async_load()
     hass.data[DATA_BARCODES] = barcodes
+    history = PriceHistory(hass)
+    await history.async_load()
+    hass.data[DATA_HISTORY] = history
     async_register_services(hass)
     await async_setup_frontend(hass)
     return True

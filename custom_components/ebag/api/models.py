@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 from html import unescape
@@ -208,6 +208,8 @@ class OrderLine:
     total_eur: Decimal
     unit_price_eur: Decimal
     regular_unit_price_eur: Decimal | None
+    # The figures the site sent for the line, as text, so a price can be checked against them.
+    raw: dict[str, str | None] = field(default_factory=dict, compare=False, repr=False)
 
     @property
     def was_discounted(self) -> bool:
@@ -231,6 +233,8 @@ class OrderDetail:
     shipping_date: date | None
     final_amount_eur: Decimal | None
     lines: tuple[OrderLine, ...]
+    # The order's totals as the site sent them (in lev and in euro), for checking.
+    raw_totals: dict[str, str | None] = field(default_factory=dict, compare=False, repr=False)
 
     @property
     def lines_total_eur(self) -> Decimal:
@@ -255,7 +259,16 @@ class OrderDetail:
             shipping_date=shipping_date,
             final_amount_eur=_amount(detail.get("overall_final_amount_eur")),
             lines=tuple(lines),
+            raw_totals={
+                name: _raw_text(detail.get(name))
+                for name in ("overall_final_amount", "overall_final_amount_eur")
+            },
         )
+
+
+def _raw_text(value: Any) -> str | None:
+    """A figure the site sent, as text; None when it sent none."""
+    return None if value is None or isinstance(value, (dict, list)) else str(value)
 
 
 def _order_line(raw: Any, shipping_date: date | None) -> OrderLine | None:
@@ -291,6 +304,10 @@ def _order_line(raw: Any, shipping_date: date | None) -> OrderLine | None:
             if regular is not None
             else None
         ),
+        raw={
+            name: _raw_text(raw.get(name))
+            for name in ("quantity", "price", "price_eur", "regular_price", "regular_price_eur")
+        },
     )
 
 

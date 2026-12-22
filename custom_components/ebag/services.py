@@ -23,6 +23,7 @@ from .barcodes import (
 )
 from .const import DOMAIN, EVENT_UNKNOWN_BARCODE
 from .coordinator import EbagConfigEntry
+from .explain import async_explain_price
 from .history import DATA_HISTORY
 from .order_import import async_import_details, async_import_orders
 
@@ -45,6 +46,7 @@ SERVICE_MAP_BARCODE = "map_barcode"
 SERVICE_UNMAP_BARCODE = "unmap_barcode"
 SERVICE_IMPORT_ORDERS = "import_orders"
 SERVICE_PRICE_HISTORY = "price_history"
+SERVICE_EXPLAIN_PRICE = "explain_price"
 
 _PRODUCT_ID = {vol.Required(ATTR_PRODUCT_ID): cv.positive_int}
 _QUANTITY = vol.All(vol.Coerce(float), vol.Range(min=0, min_included=False))
@@ -138,6 +140,13 @@ def async_register_services(hass: HomeAssistant) -> None:
         SERVICE_PRICE_HISTORY,
         _async_price_history,
         schema=vol.Schema(_PRODUCT_ID),
+        supports_response=SupportsResponse.ONLY,
+    )
+    hass.services.async_register(
+        DOMAIN,
+        SERVICE_EXPLAIN_PRICE,
+        _async_explain_price,
+        schema=vol.Schema({**_PRODUCT_ID, vol.Required("date"): cv.date}),
         supports_response=SupportsResponse.ONLY,
     )
     hass.services.async_register(
@@ -351,6 +360,26 @@ async def _async_price_history(call: ServiceCall) -> dict[str, Any]:
         "last_paid": last.as_dict() if last else None,
         "prices": [point.as_dict() for point in history.points(product_id)],
     }
+
+
+async def _async_explain_price(call: ServiceCall) -> dict[str, Any]:
+    """Read the orders of a day again and show the figures behind a recorded price."""
+    entries = _loaded_entries(call.hass)
+    if not entries:
+        raise ServiceValidationError("Set up and load an eBag account first.")
+    history = call.hass.data[DATA_HISTORY]
+    result: dict[str, Any] = {}
+    for entry in entries:
+        try:
+            result[entry.title] = await async_explain_price(
+                entry.runtime_data.client,
+                history,
+                call.data[ATTR_PRODUCT_ID],
+                call.data["date"],
+            )
+        except EbagError as err:
+            raise HomeAssistantError(f"eBag request failed: {err}") from err
+    return {"accounts": result}
 
 
 async def _async_unmap_barcode(call: ServiceCall) -> dict[str, Any]:

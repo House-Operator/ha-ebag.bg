@@ -239,6 +239,20 @@
           "description": "The eBag product number, as in the product's address on the website."
         }
       }
+    },
+    "explain_price": {
+      "name": "Explain a recorded price",
+      "description": "Reads the orders delivered on a day again and shows the product's line as the site sent it (quantity, price in lev and in euro) and how the recorded price of one unit was worked out from it. Use it to check a price in the history.",
+      "fields": {
+        "product_id": {
+          "name": "Product ID",
+          "description": "The eBag product number."
+        },
+        "date": {
+          "name": "Delivery date",
+          "description": "The day of the order, as in the price list of the product."
+        }
+      }
     }
   }
 }

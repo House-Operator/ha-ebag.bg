@@ -19,7 +19,7 @@ from homeassistant.loader import async_get_integration
 
 from .api import EbagError, EbagNotFoundError
 from .api.models import product_image_url
-from .barcodes import DATA_BARCODES, normalize_barcode
+from .barcodes import DATA_BARCODES, barcode_problem, normalize_barcode
 from .cart_view import cart_as_list
 from .const import DOMAIN
 from .coordinator import EbagConfigEntry
@@ -251,9 +251,19 @@ async def _ws_product(
 def _ws_lookup_barcode(
     hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
 ) -> None:
-    """Say which product a scanned code is mapped to, without changing the cart."""
+    """Say which product a scanned code is mapped to, without changing the cart.
+
+    A code whose check digit is wrong was misread; `problem` says so and the panel
+    can ask for another scan without any request to eBag.
+    """
     barcode = normalize_barcode(msg["barcode"])
-    mapping = hass.data[DATA_BARCODES].get(barcode) if barcode else None
+    problem = barcode_problem(msg["barcode"])
+    mapping = None if problem else hass.data[DATA_BARCODES].get(barcode)
     connection.send_result(
-        msg["id"], {"barcode": barcode, "mapping": mapping.as_dict() if mapping else None}
+        msg["id"],
+        {
+            "barcode": barcode or msg["barcode"].strip(),
+            "problem": problem,
+            "mapping": mapping.as_dict() if mapping else None,
+        },
     )

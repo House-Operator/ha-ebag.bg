@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 import pytest
 from homeassistant.components import websocket_api
@@ -15,7 +15,13 @@ from pytest_homeassistant_custom_component.test_util.aiohttp import AiohttpClien
 from pytest_homeassistant_custom_component.typing import ClientSessionGenerator, WebSocketGenerator
 
 from custom_components.ebag.api import Cart, EbagApiError, EbagConnectionError, EbagNotFoundError
-from custom_components.ebag.barcodes import DATA_BARCODES, BarcodeStore, normalize_barcode
+from custom_components.ebag.barcodes import (
+    DATA_BARCODES,
+    BarcodeStore,
+    barcode_problem,
+    has_valid_check_digit,
+    normalize_barcode,
+)
 from custom_components.ebag.const import DOMAIN, EVENT_UNKNOWN_BARCODE
 from custom_components.ebag.panel import (
     ProductImageView,
@@ -29,13 +35,13 @@ from custom_components.ebag.panel import (
 from .conftest import make_entry
 from .test_init import _device_id, _setup
 
-BARCODE = "3800123456789"
+BARCODE = "3800082900567"  # a real EAN-13, with a correct check digit
 
 
 @pytest.mark.parametrize(
     ("raw", "expected"),
     [
-        (" 3800123456789\n", "3800123456789"),
+        (" 3800082900567\n", "3800082900567"),
         ("036000291452", "0036000291452"),  # UPC-A is EAN-13 with a leading zero
         ("12345678", "12345678"),
         ("AbC-1", "AbC-1"),  # QR payloads keep their case
@@ -352,7 +358,7 @@ async def test_options_flow_adds_and_removes_a_mapping(
     [
         ({"barcode": BARCODE, "product": "abc"}, "product", "invalid_product"),
         ({"barcode": BARCODE, "product": "99"}, "base", "invalid_mapping"),
-        ({"barcode": "has space", "product": "414458"}, "base", "invalid_mapping"),
+        ({"barcode": "has space", "product": "414458"}, "barcode", "invalid_barcode"),
     ],
 )
 async def test_options_flow_rejects_bad_mappings(
@@ -496,7 +502,7 @@ async def test_barcode_lookup_does_not_touch_the_cart(
 
     assert known["result"]["barcode"] == "0036000291452"
     assert known["result"]["mapping"]["product_id"] == 414458
-    assert unknown["result"] == {"barcode": "999", "mapping": None}
+    assert unknown["result"] == {"barcode": "999", "problem": None, "mapping": None}
     client.async_add_to_cart.assert_not_awaited()
 
 
@@ -557,3 +563,174 @@ async def test_product_image_needs_a_signed_in_user(
     client = await hass_client_no_auth()
 
     assert (await client.get("/api/ebag/product_image/414458")).status == 401
+
+
+@pytest.mark.parametrize(
+    ("code", "valid"),
+    [
+        ("3800082900567", True),  # EAN-13
+        ("4006381333931", True),
+        ("5901234123457", True),
+        ("3800082900568", False),  # one digit off
+        ("3800082900576", False),  # two digits swapped
+        ("96385074", True),  # EAN-8
+        ("96385075", False),
+        ("036000291452", True),  # UPC-A
+        ("036000291453", False),
+        ("0036000291452", True),  # the same code as EAN-13
+        ("04252614", True),  # UPC-E of 042100005264
+        ("04252615", False),
+        ("00012345678905", True),  # GTIN-14
+        ("00012345678906", False),
+        ("123456789", True),  # other lengths and text have no check digit
+        ("ABC-123", True),
+        ("https://example.com/p/1", True),
+    ],
+)
+def test_check_digit(code: str, valid: bool) -> None:
+    assert has_valid_check_digit(code) is valid
+
+
+@pytest.mark.parametrize(
+    ("raw", "problem"),
+    [
+        (BARCODE, None),
+        (" 036000291452 ", None),
+        ("3800082900568", "check_digit"),
+        ("036000291453", "check_digit"),  # judged as the 13-digit form it is stored as
+        ("", "unusable"),
+        ("two words", "unusable"),
+        ("ABC-123", None),
+    ],
+)
+def test_barcode_problem(raw: str, problem: str | None) -> None:
+    assert barcode_problem(raw) == problem
+
+
+async def test_misread_code_is_rejected_before_any_request_to_eBag(
+    hass: HomeAssistant, client: MagicMock, mock_entry: MockConfigEntry
+) -> None:
+    await _setup(hass, mock_entry)
+
+    with pytest.raises(ServiceValidationError, match="check digit"):
+        await _map(hass, barcode="3800082900568")
+
+    client.async_get_product.assert_not_awaited()
+    assert hass.data[DATA_BARCODES].all() == []
+
+
+async def test_scan_of_a_misread_code_does_nothing(
+    hass: HomeAssistant, client: MagicMock, mock_entry: MockConfigEntry
+) -> None:
+    await _setup(hass, mock_entry)
+    await _map(hass)
+    events = async_capture_events(hass, EVENT_UNKNOWN_BARCODE)
+
+    response = await hass.services.async_call(
+        DOMAIN,
+        "scan_barcode",
+        {"device_id": _device_id(hass, mock_entry), "barcode": "3800082900568"},
+        blocking=True,
+        return_response=True,
+    )
+    await hass.async_block_till_done()
+
+    assert response == {"status": "invalid", "barcode": "3800082900568", "problem": "check_digit"}
+    client.async_add_to_cart.assert_not_awaited()
+    assert events == []  # a misread is not an unknown product
+
+
+async def _scan(hass: HomeAssistant, entry: MockConfigEntry, quantity: float = 1) -> dict:
+    return await hass.services.async_call(
+        DOMAIN,
+        "scan_barcode",
+        {"device_id": _device_id(hass, entry), "barcode": BARCODE, "quantity": quantity},
+        blocking=True,
+        return_response=True,
+    )
+
+
+async def test_the_same_barcode_is_not_added_again_within_a_moment(
+    hass: HomeAssistant, client: MagicMock, mock_entry: MockConfigEntry
+) -> None:
+    await _setup(hass, mock_entry)
+    await _map(hass)
+    clock = {"now": 1000.0}
+
+    with patch("custom_components.ebag.services.time.monotonic", lambda: clock["now"]):
+        first = await _scan(hass, mock_entry)
+        clock["now"] += 0.4
+        second = await _scan(hass, mock_entry)  # the camera read it again
+        third = await _scan(hass, mock_entry)
+        clock["now"] += 2.0  # a deliberate second scan
+        fourth = await _scan(hass, mock_entry)
+
+    assert [r["status"] for r in (first, second, third, fourth)] == [
+        "added",
+        "duplicate",
+        "duplicate",
+        "added",
+    ]
+    assert client.async_add_to_cart.await_count == 2
+
+
+async def test_a_duplicate_is_judged_per_account_and_barcode(
+    hass: HomeAssistant, client: MagicMock, mock_entry: MockConfigEntry
+) -> None:
+    await _setup(hass, mock_entry)
+    await _map(hass)
+    await _map(hass, barcode="4006381333931", product_id=4618)
+    clock = {"now": 1000.0}
+
+    with patch("custom_components.ebag.services.time.monotonic", lambda: clock["now"]):
+        await _scan(hass, mock_entry)
+        other = await hass.services.async_call(
+            DOMAIN,
+            "scan_barcode",
+            {"device_id": _device_id(hass, mock_entry), "barcode": "4006381333931"},
+            blocking=True,
+            return_response=True,
+        )
+
+    assert other["status"] == "added"  # a different barcode
+    assert client.async_add_to_cart.await_count == 2
+
+
+async def test_barcode_lookup_reports_a_misread(
+    hass: HomeAssistant,
+    client: MagicMock,
+    mock_entry: MockConfigEntry,
+    hass_ws_client: WebSocketGenerator,
+) -> None:
+    await _setup(hass, mock_entry)
+    await _map(hass)
+
+    reply = await _panel_ws(
+        hass, hass_ws_client, {"type": "ebag/lookup_barcode", "barcode": "3800082900568"}
+    )
+
+    assert reply["result"] == {
+        "barcode": "3800082900568",
+        "problem": "check_digit",
+        "mapping": None,
+    }
+
+
+async def test_options_flow_rejects_a_misread_barcode_without_a_request(
+    hass: HomeAssistant, client: MagicMock, mock_entry: MockConfigEntry
+) -> None:
+    await _setup(hass, mock_entry)
+    flows = hass.config_entries.options
+    menu = await flows.async_init(mock_entry.entry_id)
+    form = await flows.async_configure(menu["flow_id"], {"next_step_id": "add_barcode"})
+
+    bad = await flows.async_configure(
+        form["flow_id"], {"barcode": "3800082900568", "product": "414458"}
+    )
+    spaces = await flows.async_configure(
+        form["flow_id"], {"barcode": "has space", "product": "414458"}
+    )
+
+    assert bad["errors"] == {"barcode": "bad_check_digit"}
+    assert spaces["errors"] == {"barcode": "invalid_barcode"}
+    client.async_get_product.assert_not_awaited()

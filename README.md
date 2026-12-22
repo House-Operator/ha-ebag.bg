@@ -103,6 +103,16 @@ browser:
   but only where the browser lets web pages do that (Chrome on Android does; browsers on
   iPhone do not, in which case use the app's scanner or *Take photo*, whose camera has a
   flash).
+- **One scan, one item:** a camera reads a barcode many times a second, so when a code is
+  accepted the panel beeps (and vibrates where the phone can), and reads nothing for
+  1.5 seconds; the same code is ignored for 3 seconds. The product sheet also stops the
+  scanning until it is closed. The beep needs a tap on the page first (a phone's rule),
+  which starting the scanner is.
+- **Misread codes:** numeric retail codes (EAN-8, EAN-13, UPC-A, UPC-E, GTIN-14) are checked
+  against their check digit in Home Assistant before anything is sent to eBag. A code that
+  fails was misread: the panel gives a low beep and asks for another scan, and no request
+  is made. Mapping such a code by hand or with an action is refused too. Other codes (text,
+  QR codes, other lengths) have no check digit and are accepted.
 - **Take photo** opens the phone's own camera and reads the picture. It also works without
   an `https` address.
 - Typing a code works too, as does a USB or Bluetooth barcode scanner.
@@ -125,7 +135,9 @@ what is mapped. The same can be done with actions:
 | `ebag.unmap_barcode` | `barcode` |
 | `ebag.scan_barcode` | account (device), `barcode`, `quantity` (default 1): adds the mapped product to the cart without asking (for automations and shortcuts) |
 
-`ebag.scan_barcode` returns `status: added` or `status: unknown`. For an unknown barcode
+`ebag.scan_barcode` returns `status: added`, `unknown`, `invalid` (the check digit is wrong:
+a misread; nothing happens) or `duplicate` (the same barcode was scanned for the same account
+within 2 seconds, so it was not added again). For an unknown barcode
 it also fires the `ebag_unknown_barcode` event (`barcode`, `entry_ids`), so an automation
 can notify you. A 12-digit UPC-A code and the same code as 13-digit EAN-13 are treated as
 one barcode.

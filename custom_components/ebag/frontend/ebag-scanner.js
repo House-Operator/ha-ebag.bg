@@ -6,12 +6,16 @@
 
 const ZXING_URL = "/ebag_static/zxing.min.js";
 const FORMATS = ["ean_13", "ean_8", "upc_a", "upc_e", "code_128", "code_39", "itf", "qr_code"];
+// A camera reads a barcode 30 or more times a second. After a code is accepted, nothing
+// is read for READ_PAUSE_MS, and the same code is ignored for SAME_CODE_PAUSE_MS.
+const READ_PAUSE_MS = 1500;
 const SAME_CODE_PAUSE_MS = 3000;
 const FRAME_GAP_MS = 60;
 const HINT_AFTER_MS = 8000;
 const DARK_LEVEL = 55; // average brightness (0-255) below which the picture is "dark"
 const QUANTITY_DELAY_MS = 700; // wait for more taps on + and − before sending
 const SWIPE_MIN_PX = 90;
+const SWIPE_START_PX = 8; // how far a finger moves before it is a swipe or a scroll
 const RECHECK_MS = 15000; // how often to look again while an account is not available
 // Barcodes are read best when each bar is a few pixels wide: small regions are enlarged
 // to about TARGET_WIDTH pixels (at most 3x), very large ones reduced to MAX_WIDTH.
@@ -76,7 +80,7 @@ const STYLE = `
   .swipe .item { border-top: 0; padding: 8px 0; }
   .swipe-bg { position: absolute; inset: 0; display: flex; align-items: center; justify-content: flex-end;
     padding-right: 24px; background: var(--error-color, #b00020); color: #fff; font-weight: 600; }
-  .swipe-fg { position: relative; background: var(--card-background-color, #fff); touch-action: pan-y;
+  .swipe-fg { position: relative; background: var(--card-background-color, #fff); touch-action: pan-y; -webkit-user-select: none; user-select: none; -webkit-touch-callout: none;
     transition: transform .2s; }
   .swipe-fg.dragging { transition: none; }
   .summary { font-size: 18px; font-weight: 600; margin: 2px 0; }
@@ -268,6 +272,8 @@ class EbagScanner extends HTMLElement {
     this._busOriginal = null;
     this._recheckTimer = null;
     this._focusManual = false;
+    this._pausedUntil = 0; // no code is accepted before this time (ms since the epoch)
+    this._audio = null;
     this._images = new Map(); // product id -> blob URL | Promise | null (no picture)
     this._pendingQty = new Map(); // product id -> {quantity, item, timer}
     this._pendingMap = null; // {product_id, name}: the next scan maps to this product
@@ -540,7 +546,13 @@ class EbagScanner extends HTMLElement {
     const code = String(raw).trim();
     const now = Date.now();
     if (!code || this._busy || this._add || this._working) return;
+    if (now < this._pausedUntil) return;
     if (code === this._lastCode && now - this._lastTime < SAME_CODE_PAUSE_MS) return;
+    // Accepted. Everything is claimed here, before the first await, so the next
+    // frames of the same barcode find the door shut.
+    this._pausedUntil = now + READ_PAUSE_MS;
+    this._beep(true);
+    navigator.vibrate?.(60);
     this._setRead(code, format);
     this._lastCode = code;
     this._lastTime = now;
@@ -561,6 +573,19 @@ class EbagScanner extends HTMLElement {
       return;
     }
     const found = await this._ws("ebag/lookup_barcode", { barcode: code });
+    if (found.problem) {
+      // Checked on the server before anything is sent to eBag: a wrong check digit means
+      // the camera misread the bars.
+      this._beep(false);
+      this._setStatus(
+        found.problem === "check_digit"
+          ? `${found.barcode} was misread (its check digit is wrong). Scan it again.`
+          : `${found.barcode} cannot be used as a barcode.`,
+        "error"
+      );
+      this._resumeScanning();
+      return;
+    }
     if (!found.mapping) {
       this._unknown = found.barcode;
       this._setStatus(`${code} is not mapped yet. Choose its product below.`, "");
@@ -794,6 +819,7 @@ class EbagScanner extends HTMLElement {
 
   async _scanFrame(video) {
     if (this._busy || this._add || this._working || !video.videoWidth) return;
+    if (Date.now() < this._pausedUntil) return; // just read a code: wait before the next
     const plan = LIVE_PLANS[this._tick++ % LIVE_PLANS.length];
     const started = performance.now();
     let found = null;
@@ -879,6 +905,34 @@ class EbagScanner extends HTMLElement {
     el.className = `coach ${tone}`;
   }
 
+  /* The audio context may only start after a tap; every button tap calls this. */
+  _unlockAudio() {
+    try {
+      this._audio ??= new (window.AudioContext || window.webkitAudioContext)();
+      this._audio.resume?.();
+    } catch (_) {
+      this._audio = null; // no sound, the green frame and the vibration remain
+    }
+  }
+
+  /* A short high beep for a code that was taken, a low one for a misread. */
+  _beep(accepted) {
+    const context = this._audio;
+    if (!context || context.state === "closed") return;
+    try {
+      const oscillator = context.createOscillator();
+      const gain = context.createGain();
+      oscillator.frequency.value = accepted ? 1200 : 260;
+      gain.gain.value = 0.15;
+      oscillator.connect(gain);
+      gain.connect(context.destination);
+      oscillator.start();
+      oscillator.stop(context.currentTime + (accepted ? 0.12 : 0.3));
+    } catch (_) {
+      // a beep is a courtesy
+    }
+  }
+
   _setRead(code, format) {
     this._read = { code, format };
     if (this._readEl) this._readEl.textContent = this._readText();
@@ -924,6 +978,7 @@ class EbagScanner extends HTMLElement {
       textContent: label,
       disabled: this._working && !always,
       onclick: () => {
+        this._unlockAudio(); // a tap is what lets iOS play the beep later
         const result = onClick();
         if (result && typeof result.catch === "function") {
           result.catch((err) => this._setStatus(err.message || String(err), "error"));
@@ -1258,7 +1313,11 @@ class EbagScanner extends HTMLElement {
     return card;
   }
 
-  /* Wraps a line so dragging it to the left far enough removes it. */
+  /* Wraps a line so dragging it to the left far enough removes it.
+   *
+   * Touch screens use touch events, which iOS handles reliably (it cancels pointer events
+   * as soon as it decides to scroll, which ended every swipe there); the mouse uses pointer
+   * events. Both feed the same three steps. */
   _swipeRow(content, onRemove) {
     const background = this._el("div", { class: "swipe-bg", textContent: "Remove" });
     const front = this._el("div", { class: "swipe-fg" }, content);
@@ -1268,38 +1327,35 @@ class EbagScanner extends HTMLElement {
     let tracking = false;
     let axis = null;
 
-    front.addEventListener("pointerdown", (ev) => {
-      if (this._working || ev.target.closest?.("input,button")) return;
+    const begin = (target, x, y) => {
+      if (this._working || target?.closest?.("input,button")) return false;
       tracking = true;
       axis = null;
       offset = 0;
-      startX = ev.clientX;
-      startY = ev.clientY;
-    });
-    front.addEventListener("pointermove", (ev) => {
-      if (!tracking) return;
-      const dx = ev.clientX - startX;
-      const dy = ev.clientY - startY;
-      if (axis === null && (Math.abs(dx) > 8 || Math.abs(dy) > 8)) {
+      startX = x;
+      startY = y;
+      return true;
+    };
+    /* Follows the finger; returns true while the drag is a horizontal swipe. */
+    const move = (x, y) => {
+      if (!tracking) return false;
+      const dx = x - startX;
+      const dy = y - startY;
+      if (axis === null && (Math.abs(dx) > SWIPE_START_PX || Math.abs(dy) > SWIPE_START_PX)) {
         axis = Math.abs(dx) > Math.abs(dy) ? "x" : "y";
-        if (axis === "x") {
-          front.classList.add("dragging");
-          front.setPointerCapture?.(ev.pointerId);
-        } else {
-          tracking = false; // a vertical drag is the page scrolling
-        }
+        if (axis === "x") front.classList.add("dragging");
+        else tracking = false; // a vertical drag is the page scrolling
       }
-      if (axis === "x") {
-        offset = Math.min(0, dx);
-        front.style.transform = `translateX(${offset}px)`;
-      }
-    });
+      if (axis !== "x") return false;
+      offset = Math.min(0, dx);
+      front.style.transform = `translateX(${offset}px)`;
+      return true;
+    };
     const finish = () => {
-      if (axis !== "x") {
-        tracking = false;
-        return;
-      }
+      const swiped = axis === "x";
       tracking = false;
+      axis = null;
+      if (!swiped) return;
       front.classList.remove("dragging");
       if (offset < -Math.max(SWIPE_MIN_PX, front.offsetWidth * 0.35)) {
         front.style.transform = "translateX(-110%)";
@@ -1307,10 +1363,30 @@ class EbagScanner extends HTMLElement {
       } else {
         front.style.transform = "";
       }
-      axis = null;
     };
-    front.addEventListener("pointerup", finish);
-    front.addEventListener("pointercancel", finish);
+
+    // Touch.
+    front.addEventListener("touchstart", (ev) => {
+      const touch = ev.touches[0];
+      begin(ev.target, touch.clientX, touch.clientY);
+    }, { passive: true });
+    front.addEventListener("touchmove", (ev) => {
+      const touch = ev.touches[0];
+      // Stop the page from scrolling sideways or bouncing while the line is dragged.
+      if (move(touch.clientX, touch.clientY) && ev.cancelable) ev.preventDefault();
+    }, { passive: false });
+    front.addEventListener("touchend", finish);
+    front.addEventListener("touchcancel", finish);
+
+    // Mouse (touch also sends pointer events; those are left to the touch handlers).
+    front.addEventListener("pointerdown", (ev) => {
+      if (ev.pointerType === "mouse") begin(ev.target, ev.clientX, ev.clientY);
+    });
+    front.addEventListener("pointermove", (ev) => {
+      if (ev.pointerType === "mouse" && move(ev.clientX, ev.clientY)) front.setPointerCapture?.(ev.pointerId);
+    });
+    front.addEventListener("pointerup", (ev) => ev.pointerType === "mouse" && finish());
+    front.addEventListener("pointercancel", (ev) => ev.pointerType === "mouse" && finish());
     return this._el("div", { class: "swipe" }, background, front);
   }
 

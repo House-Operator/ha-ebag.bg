@@ -2,6 +2,7 @@
  * and description, with "Scan code" or a typed barcode for each. */
 
 import { el } from "../components/dom.js";
+import { findOrder, orderLabel, orderSummary, orderValue } from "../lib/orders.js";
 import {
   CATALOG_FILTERS,
   catalogSummary,
@@ -80,8 +81,42 @@ export function catalogCard(app) {
   const note = el("div", { class: "status", role: "status" });
   const list = el("div", { class: "catalog-list" });
   const more = app._button("Show more", () => app._catalogLoad({ more: true }), "", true);
+  const chosen = () => findOrder(app._orderList.orders, state.orderText);
+  const orderInfo = el("div", { class: "hint", role: "status" });
+  const orderOptions = el("datalist", { id: "ebag-order-list" });
+  const order = el("input", {
+    id: "ebag-catalog-order",
+    placeholder: "Order number (type or choose)",
+    value: state.orderText,
+    autocomplete: "off",
+    spellcheck: false,
+  });
+  order.setAttribute("list", "ebag-order-list");
+  order.addEventListener("input", () => app._chooseOrder(order.value));
+  const filter = el("select", { id: "ebag-catalog-filter" },
+    ...CATALOG_FILTERS.map((option) =>
+      el("option", { value: option.value, textContent: option.label, selected: option.value === state.filter })
+    )
+  );
+  filter.addEventListener("change", () => {
+    state.filter = filter.value;
+    app._catalogLoad();
+  });
   state.paint = () => {
-    summary.textContent = catalogSummary(state.page, history?.importing);
+    const picked = chosen();
+    summary.textContent = state.order && picked ? orderSummary(state.page, picked) : catalogSummary(state.page, history?.importing);
+    if (filter.value !== state.filter) filter.value = state.filter;
+    const { orders, unlinked } = app._orderList;
+    orderOptions.replaceChildren(
+      ...orders.map((o) => el("option", { value: orderValue(o), label: orderLabel(o) }))
+    );
+    orderInfo.textContent =
+      state.orderText.trim() && !picked
+        ? "No order with that number. Choose one from the list."
+        : unlinked
+          ? `${unlinked} older orders are still being read, so they are not in the list yet.`
+          : "";
+    orderInfo.hidden = !orderInfo.textContent;
     fill(app, list, note, more);
   };
 
@@ -96,30 +131,25 @@ export function catalogCard(app) {
     state.query = search.value;
     app._catalogLoad({ delay: 250 });
   });
-  const filter = el("select", { id: "ebag-catalog-filter" },
-    ...CATALOG_FILTERS.map((option) =>
-      el("option", { value: option.value, textContent: option.label, selected: option.value === state.filter })
-    )
-  );
-  filter.addEventListener("change", () => {
-    state.filter = filter.value;
-    app._catalogLoad();
-  });
-
   const card = el("section", { class: "card", aria: { label: "Products from your orders" } },
     el("h2", { textContent: "Products from your orders" }),
     summary,
     el("div", { class: "toolbar catalog-toolbar" },
       el("label", { class: "sr-only", htmlFor: "ebag-catalog-search", textContent: "Search the products" }),
       search,
+      el("label", { class: "sr-only", htmlFor: "ebag-catalog-order", textContent: "Show the products of one order" }),
+      order,
+      orderOptions,
       el("label", { class: "sr-only", htmlFor: "ebag-catalog-filter", textContent: "Show" }),
       filter
     ),
+    orderInfo,
     note,
     list,
     el("div", { class: "row" }, more)
   );
   state.paint();
   if (!state.page && !state.loading) app._catalogLoad();
+  if (!app._orderList.loaded) app._ordersLoad();
   return card;
 }

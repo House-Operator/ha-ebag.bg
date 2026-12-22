@@ -958,3 +958,72 @@ test("a product of the local database that eBag no longer has is blocked and say
   await later(20);
   assert.equal(calls.filter((c) => c.type === "ebag/product").length, 0);
 });
+
+// ---- the products of one order ---------------------------------------------------------------
+
+const ORDER_LIST = {
+  orders: [
+    { key: "2026-12-10|45.10", id: "718A1BAFC21FA921", date: "2026-12-10", total: "45.10", products: 2 },
+    { key: "2026-11-01|3.58", id: "AAAA0000BBBB1111", date: "2026-11-01", total: "3.58", products: 1 },
+  ],
+  unlinked: 3,
+};
+
+function byOrder(extra = {}) {
+  return {
+    "ebag/orders": ORDER_LIST,
+    "ebag/known_products": (m) =>
+      m.order === "2026-12-10|45.10"
+        ? { ...CATALOG_PAGE([CATALOG_ITEM(1, "Първи", { in_order: "2.000" }), CATALOG_ITEM(2, "Втори", { barcodes: ["3800082900567"], in_order: "1" })]), order_found: true, unmapped_total: 1 }
+        : CATALOG_PAGE([CATALOG_ITEM(1, "Първи"), CATALOG_ITEM(2, "Втори"), CATALOG_ITEM(3, "Трети")]),
+    ...extra,
+  };
+}
+
+const knownAsked = (calls) => calls.filter((c) => c.type === "ebag/known_products");
+
+test("the Barcodes list offers the orders and shows only the products of the one typed", async () => {
+  const { app, calls } = await mount(byOrder());
+  await app._showView("barcodes");
+  await later(40);
+  const options = [...app.shadowRoot.querySelectorAll("#ebag-order-list option")].map((o) => o.value);
+  assert.deepEqual(options, ["718A1BAFC21FA921", "AAAA0000BBBB1111"]);
+  assert.match(text(app), /3 older orders are still being read/);
+  await typeInto(app, "ebag-catalog-order", "718a1bafc21fa921", 40);
+  const asked = knownAsked(calls).at(-1);
+  assert.equal(asked.order, "2026-12-10|45.10");
+  assert.equal(asked.filter, "all", "all of the order's products, to see which still need a barcode");
+  const list = app.shadowRoot.querySelector(".catalog-list").textContent;
+  assert.match(list, /Първи/);
+  assert.match(list, /in this order: 2\.000/);
+  assert.doesNotMatch(list, /Трети/);
+  assert.match(text(app), /2026-12-10 · 45\.10 EUR · 718A1BAFC21FA921: 2 products, 1 with a barcode, 1 to map\./);
+});
+
+test("a text that is not an order number asks nothing and says so; clearing it shows everything again", async () => {
+  const { app, calls } = await mount(byOrder());
+  await app._showView("barcodes");
+  await later(40);
+  const before = knownAsked(calls).length;
+  await typeInto(app, "ebag-catalog-order", "718A1B", 40);
+  assert.equal(knownAsked(calls).length, before);
+  assert.match(text(app), /No order with that number/);
+  await typeInto(app, "ebag-catalog-order", "", 40);
+  assert.equal(knownAsked(calls).at(-1).order, undefined);
+  assert.match(app.shadowRoot.querySelector(".catalog-list").textContent, /Трети/);
+});
+
+test("a product of the chosen order can be mapped to a barcode there", async () => {
+  const { app, calls } = await mount(
+    byOrder({ "ebag/map_barcode": (m) => mapped(m.barcode, m.product_id, "Първи") })
+  );
+  await app._showView("barcodes");
+  await later(40);
+  await typeInto(app, "ebag-catalog-order", "718A1BAFC21FA921", 40);
+  const box = app.shadowRoot.getElementById("ebag-catalog-code-1");
+  box.value = "3800082900567";
+  box.dispatchEvent(new Event("input"));
+  [...app.shadowRoot.querySelectorAll(".catalog-list button")].find((b) => b.textContent === "Map").click();
+  await later(40);
+  assert.deepEqual(mapsAsked(calls).map((c) => [c.barcode, c.product_id]), [["3800082900567", 1]]);
+});

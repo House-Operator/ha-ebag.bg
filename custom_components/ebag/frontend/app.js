@@ -8,6 +8,7 @@
  */
 
 import { PAGE_SIZE } from "./lib/catalog.js";
+import { findOrder } from "./lib/orders.js";
 import { mappedMessage } from "./lib/mappings.js";
 import { SEARCH_DELAY_MS, canSearch, cleanQuery, newFinder } from "./lib/search.js";
 import { STATE, ScanFlow } from "./lib/scan-flow.js";
@@ -89,7 +90,8 @@ export class EbagApp extends HTMLElement {
     this._conflict = null; // a barcode that belongs to another product, waiting for a decision
     this._mappingUi = { query: "", filter: "all", editing: null, removing: null, draft: { barcode: "", product: "" } };
     // The products bought before, as the Barcodes page lists them (loaded a page at a time).
-    this._catalog = { query: "", filter: "unmapped", page: null, loading: false, error: null, drafts: new Map(), paint: null, timer: null, ticket: 0 };
+    this._orderList = { orders: [], unlinked: 0, loaded: false }; // orders to group the products by
+    this._catalog = { order: "", orderText: "", query: "", filter: "unmapped", page: null, loading: false, error: null, drafts: new Map(), paint: null, timer: null, ticket: 0 };
     this.attachShadow({ mode: "open" });
   }
 
@@ -578,6 +580,7 @@ export class EbagApp extends HTMLElement {
     this._render();
     if (view === "barcodes") {
       this._catalogLoad(); // orders read in the meantime
+      this._ordersLoad();
       await this._load(); // codes scanned elsewhere (automations, other devices)
     }
   }
@@ -634,6 +637,7 @@ export class EbagApp extends HTMLElement {
           filter: state.filter,
           offset,
           limit: PAGE_SIZE,
+          ...(state.order ? { order: state.order } : {}),
         });
         if (ticket !== state.ticket) return;
         state.page = more && state.page ? { ...page, items: [...state.page.items, ...page.items] } : page;
@@ -784,6 +788,34 @@ export class EbagApp extends HTMLElement {
     };
     if (delay) state.timer = setTimeout(run, delay);
     else run();
+  }
+
+  /* Reads the list of orders the products can be grouped by. */
+  async _ordersLoad() {
+    try {
+      const answer = await this._ws("ebag/orders");
+      this._orderList = { orders: answer.orders ?? [], unlinked: answer.unlinked ?? 0, loaded: true };
+    } catch (_) {
+      this._orderList = { ...this._orderList, loaded: true };
+    }
+    this._catalog.paint?.();
+  }
+
+  /* Shows only the products of the order the text names (all products when it is empty). A
+   * text that names no order changes nothing but is said so. */
+  _chooseOrder(text) {
+    const state = this._catalog;
+    state.orderText = text;
+    const order = findOrder(this._orderList.orders, text);
+    if (!text.trim()) state.order = "";
+    else if (order) {
+      state.order = order.key;
+      state.filter = "all"; // all of the order's products, to see which have a barcode
+    } else {
+      state.paint?.();
+      return;
+    }
+    this._catalogLoad();
   }
 
   /* Maps a barcode to a product. A barcode that belongs to another product is not

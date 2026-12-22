@@ -161,6 +161,10 @@ class PriceHistory:
     def __init__(self, hass: HomeAssistant) -> None:
         self._store: Store[dict[str, Any]] = Store(hass, STORAGE_VERSION, STORAGE_KEY)
         self._orders: dict[str, date] = {}  # `OrderSummary.key` -> shipping date
+        # `OrderSummary.key` -> {"id": the site's order id as last seen, "total": the final
+        # amount, "products": {product id: quantity}}. Orders read before this was kept have
+        # none until they are read again.
+        self._order_lines: dict[str, dict[str, Any]] = {}
         self._products: dict[int, KnownProduct] = {}
         self._points: dict[int, list[PricePoint]] = {}
         self.complete = False  # every page of the order list was read once
@@ -170,6 +174,14 @@ class PriceHistory:
         data = await self._store.async_load() or {}
         self.complete = bool(data.get("complete"))
         self._orders = {key: date.fromisoformat(day) for key, day in data.get("orders", {}).items()}
+        self._order_lines = {
+            key: {
+                "id": lines.get("id"),
+                "total": lines.get("total"),
+                "products": {str(pid): str(qty) for pid, qty in lines.get("products", {}).items()},
+            }
+            for key, lines in data.get("order_lines", {}).items()
+        }
         self._products = {
             int(product_id): KnownProduct.from_dict(product)
             for product_id, product in data.get("products", {}).items()
@@ -194,6 +206,50 @@ class PriceHistory:
     def has_order(self, key: str | None) -> bool:
         """Whether an order (by `OrderSummary.key`) was already read."""
         return key is not None and key in self._orders
+
+    def has_lines(self, key: str | None) -> bool:
+        """Whether an order was read together with which products it had."""
+        return key is not None and key in self._order_lines
+
+    @property
+    def unlinked_count(self) -> int:
+        """How many read orders do not yet have their products kept (they are read again)."""
+        return sum(1 for key in self._orders if key not in self._order_lines)
+
+    def note_order_id(self, key: str, order_id: str | None) -> bool:
+        """Keep the site's id of an order as last seen; True when it changed."""
+        lines = self._order_lines.get(key)
+        if lines is None or not order_id or lines["id"] == order_id:
+            return False
+        lines["id"] = order_id
+        return True
+
+    def orders(self) -> list[dict[str, Any]]:
+        """The orders whose products are known, newest first."""
+        found = [
+            {
+                "key": key,
+                "date": self._orders[key].isoformat(),
+                "total": lines["total"],
+                "id": lines["id"],
+                "products": len(lines["products"]),
+            }
+            for key, lines in self._order_lines.items()
+            if key in self._orders
+        ]
+        found.sort(key=lambda order: (order["date"], order["key"]), reverse=True)
+        return found
+
+    def order_products(self, reference: str) -> dict[int, Decimal] | None:
+        """The products of an order and how many of each, by its key or the site's id.
+
+        None when no order matches (or its products are not known yet).
+        """
+        wanted = reference.strip().casefold()
+        for key, lines in self._order_lines.items():
+            if key.casefold() == wanted or (lines["id"] or "").casefold() == wanted:
+                return {int(pid): Decimal(qty) for pid, qty in lines["products"].items()}
+        return None
 
     def products(self) -> list[KnownProduct]:
         """Every product bought before, the most recently bought first."""
@@ -283,9 +339,16 @@ class PriceHistory:
 
     # ---- changing ---------------------------------------------------------
 
-    def record_order(self, key: str, detail: OrderDetail) -> bool:
-        """Add the products and prices of a delivered order; False when it was read before."""
-        if key in self._orders or detail.shipping_date is None:
+    def record_order(self, key: str, detail: OrderDetail, order_id: str | None = None) -> bool:
+        """Add the products and prices of a delivered order; False when it was read before.
+
+        An order read before this kept which products it had gets that now, without its
+        prices being counted a second time.
+        """
+        if detail.shipping_date is None:
+            return False
+        self._link_order(key, detail, order_id)
+        if key in self._orders:
             return False
         day = detail.shipping_date
         self._orders[key] = day
@@ -301,6 +364,18 @@ class PriceHistory:
                 ),
             )
         return True
+
+    def _link_order(self, key: str, detail: OrderDetail, order_id: str | None) -> None:
+        products: dict[str, Decimal] = {}
+        for line in detail.lines:
+            products[str(line.product_id)] = products.get(str(line.product_id), Decimal(0)) + (
+                line.quantity
+            )
+        self._order_lines[key] = {
+            "id": order_id,
+            "total": str(detail.final_amount_eur) if detail.final_amount_eur is not None else None,
+            "products": {pid: str(qty) for pid, qty in products.items()},
+        }
 
     def observe(
         self, product_id: int, unit_price: Decimal | None, *, only_known: bool = False
@@ -374,6 +449,7 @@ class PriceHistory:
             {
                 "complete": self.complete,
                 "orders": {key: day.isoformat() for key, day in self._orders.items()},
+                "order_lines": self._order_lines,
                 "products": {str(pid): p.as_dict() for pid, p in self._products.items()},
                 "prices": {
                     str(pid): [point.as_dict() for point in points]

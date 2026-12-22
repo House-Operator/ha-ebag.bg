@@ -36,6 +36,7 @@ class ImportResult:
     details_failed: int = 0  # products whose page could not be read; tried again next time
     pictures: int = 0  # pictures saved now
     pictures_failed: int = 0  # pictures that could not be saved; tried again next time
+    linked: int = 0  # orders read before whose products were kept now, for grouping
 
     def as_dict(self) -> dict[str, int]:
         """The result as plain data, for the action's response."""
@@ -48,6 +49,7 @@ class ImportResult:
             "product_pages_failed": self.details_failed,
             "pictures_saved": self.pictures,
             "pictures_failed": self.pictures_failed,
+            "orders_linked": self.linked,
         }
 
 
@@ -60,7 +62,7 @@ def is_importing(hass: HomeAssistant) -> bool:
 def has_unread_orders(history: PriceHistory, orders: Iterable[OrderSummary]) -> bool:
     """Whether a page of the order list has a delivered order that was not read yet."""
     return any(
-        order.is_finished and order.key is not None and not history.has_order(order.key)
+        order.is_finished and order.key is not None and not history.has_lines(order.key)
         for order in orders
     )
 
@@ -95,12 +97,13 @@ async def async_import_orders(
         try:
             while True:
                 page = await client.async_get_order_page(page_number)
-                unread_before = result.imported + result.failed
+                unread_before = result.imported + result.failed + result.linked
                 for order in page.orders:
                     await _import_order(client, history, order, result, pause)
-                    if result.imported and result.imported % SAVE_EVERY == 0:
+                    done = result.imported + result.linked
+                    if done and done % SAVE_EVERY == 0:
                         await history.async_save()
-                nothing_new = result.imported + result.failed == unread_before
+                nothing_new = result.imported + result.failed + result.linked == unread_before
                 if page.is_last:
                     finished_run = True
                     break
@@ -109,13 +112,13 @@ async def async_import_orders(
                     break
                 page_number += 1
         except EbagError as err:
-            if result.imported:
+            if result.imported or result.linked:
                 await history.async_save()
             _LOGGER.warning("Reading the orders stopped early, at page %d: %s", page_number, err)
             raise
         # Complete once every page was walked and every order could be read.
         await history.async_save(complete=history.complete or (finished_run and not result.failed))
-        if result.imported and on_change is not None:
+        if (result.imported or result.linked) and on_change is not None:
             on_change()
     _LOGGER.info(
         "Order history: %d read, %d already known, %d failed",
@@ -191,7 +194,8 @@ async def _import_order(
     if order.key is None:
         result.failed += 1
         return
-    if history.has_order(order.key):
+    if history.has_lines(order.key):
+        history.note_order_id(order.key, order.order_id)
         result.known += 1
         return
     if pause:
@@ -205,5 +209,7 @@ async def _import_order(
         _LOGGER.warning("Could not read an order from %s: %s", order.shipping_date, err)
         result.failed += 1
         return
-    if history.record_order(order.key, detail):
+    if history.record_order(order.key, detail, order.order_id):
         result.imported += 1
+    else:
+        result.linked += 1

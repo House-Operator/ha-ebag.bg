@@ -57,7 +57,7 @@ export const STYLE = `
   .find { margin-top: var(--ebag-space-3, 16px); padding-top: var(--ebag-space-2); border-top: 1px solid var(--ebag-border); }
   .find h3 { margin: 0 0 var(--ebag-space-1, 4px); font-size: 15px; }
   .catalog-toolbar { grid-template-columns: minmax(0, 1fr); }
-  @media (min-width: 700px) { .catalog-toolbar { grid-template-columns: minmax(0, 2fr) minmax(0, 1fr); } }
+  @media (min-width: 700px) { .catalog-toolbar { grid-template-columns: minmax(0, 2fr) minmax(0, 1.5fr) minmax(0, 1fr); } }
   details.more { margin: var(--ebag-space-1) 0; }
   details.more summary { cursor: pointer; font-size: 13px; color: var(--ebag-muted); min-height: var(--ebag-touch); display: flex; align-items: center; }
   .desc { font-size: 13px; white-space: pre-line; overflow-wrap: anywhere; margin-top: var(--ebag-space-1); }

@@ -23,6 +23,7 @@ export function productMeta(item) {
   return [
     String(item.product_id),
     item.unit_weight_text,
+    item.in_order ? `in this order: ${item.in_order}` : null,
     times,
     item.last_ordered ? `last on ${item.last_ordered}` : null,
     paid ? `paid ${paid.price} EUR` : null,

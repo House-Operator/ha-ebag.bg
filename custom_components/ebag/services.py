@@ -319,6 +319,7 @@ async def _async_import_orders(call: ServiceCall) -> dict[str, Any]:
         "product_pages_read": 0,
         "product_pages_failed": 0,
         "pictures_saved": 0,
+        "orders_linked": 0,
         "pictures_failed": 0,
     }
     for entry in entries:

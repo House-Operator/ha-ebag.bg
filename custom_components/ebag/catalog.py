@@ -30,6 +30,7 @@ def known_products_page(
     only: str,
     offset: int,
     limit: int,
+    order: str | None = None,
 ) -> dict[str, Any]:
     """One page of the bought products, the most bought first.
 
@@ -43,6 +44,12 @@ def known_products_page(
         history.products(), key=lambda p: (-p.orders, -p.last_ordered.toordinal(), p.product_id)
     )
     words = _fold(query).split()
+    in_order: dict[int, Any] | None = None
+    if order:
+        in_order = history.order_products(order)
+        # An order that is not known (or whose products are not kept yet) shows nothing, not
+        # everything: the person asked for that order's products.
+        products = [p for p in products if in_order is not None and p.product_id in in_order]
     chosen = [
         p
         for p in products
@@ -58,6 +65,7 @@ def known_products_page(
                 "barcodes": sorted(by_product.get(product.product_id, [])),
                 "recent_prices": [point.as_dict() for point in points[-RECENT_PRICES:]],
                 "price_points": len(points),
+                **({"in_order": str(in_order[product.product_id])} if in_order is not None else {}),
             }
         )
     return {
@@ -66,5 +74,6 @@ def known_products_page(
         "offset": offset,
         "all_total": len(products),
         "unmapped_total": sum(1 for p in products if not by_product.get(p.product_id)),
+        "order_found": in_order is not None if order else None,
         "details_done": history.details_count,
     }

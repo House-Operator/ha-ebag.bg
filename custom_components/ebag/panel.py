@@ -54,6 +54,7 @@ WS_MAP_BARCODE = "ebag/map_barcode"
 WS_EDIT_MAPPING = "ebag/edit_mapping"
 WS_SEARCH_PRODUCTS = "ebag/search_products"
 WS_PRICE_HISTORY = "ebag/price_history"
+WS_ORDERS = "ebag/orders"
 
 
 _LOGGER = logging.getLogger(__name__)
@@ -140,6 +141,7 @@ async def async_setup_frontend(hass: HomeAssistant) -> None:
         _ws_edit_mapping,
         _ws_search_products,
         _ws_price_history,
+        _ws_orders,
     ):
         websocket_api.async_register_command(hass, command)
 
@@ -445,6 +447,7 @@ async def _ws_forget_unknown(
         vol.Optional("filter", default="all"): vol.In(FILTERS),
         vol.Optional("offset", default=0): vol.All(int, vol.Range(min=0)),
         vol.Optional("limit", default=30): vol.All(int, vol.Range(min=1, max=100)),
+        vol.Optional("order"): vol.All(str, vol.Length(min=1, max=100)),
     }
 )
 @callback
@@ -465,7 +468,23 @@ def _ws_known_products(
             only=msg["filter"],
             offset=msg["offset"],
             limit=msg["limit"],
+            order=msg.get("order"),
         ),
+    )
+
+
+@websocket_api.websocket_command({vol.Required("type"): WS_ORDERS})
+@callback
+def _ws_orders(
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
+) -> None:
+    """The delivered orders whose products are known, newest first, for grouping products."""
+    history = hass.data.get(DATA_HISTORY)
+    if history is None:
+        connection.send_error(msg["id"], "not_ready", "The order history is not loaded yet.")
+        return
+    connection.send_result(
+        msg["id"], {"orders": history.orders(), "unlinked": history.unlinked_count}
     )
 
 

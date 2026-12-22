@@ -264,9 +264,10 @@ export function mappingsCard(app) {
 export function barcodesPage(app, keepVideo) {
   return [
     scanCard(app, keepVideo),
+    // Right under the scanner: this is what is used when an order is received.
+    catalogCard(app),
     mapCard(app),
     unknownCard(app),
-    catalogCard(app),
     unmappedItemsCard(app),
     mappingsCard(app),
   ];

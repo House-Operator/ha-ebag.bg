@@ -231,6 +231,16 @@ price always comes from eBag; the history is only what it is compared with.
 - The history is shared by all accounts, so a product bought through one account is
   compared with what any account paid for it.
 
+### Receiving an order
+
+On the *Barcodes* page, *Products from your orders* has an order box: type an order number as
+eBag shows it (for example `718A1BAFC21FA921`) or choose one from the list (day, total and
+number). The list then shows only the products of that order, all of them whether or not they
+have a barcode yet, how many of each were in it, and how many of them still need a barcode;
+scan or type each product's barcode there to map exactly those products. Orders read before
+this existed are read once more in the background to keep which products they had (without
+counting their prices twice); until then they are not in the list.
+
 ### Managing mappings
 
 *Settings → Devices & services → eBag → Configure* offers *Map a barcode to a product*

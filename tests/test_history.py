@@ -327,6 +327,7 @@ async def test_import_reads_every_page_the_first_time(hass: HomeAssistant) -> No
         "already_known": 0,
         "failed": 0,
         "not_delivered": 1,
+        "orders_linked": 0,
     }
     assert history.order_count == 2
     assert history.complete

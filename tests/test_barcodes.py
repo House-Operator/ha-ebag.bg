@@ -10,12 +10,14 @@ from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.setup import async_setup_component
 from pytest_homeassistant_custom_component.common import MockConfigEntry, async_capture_events
-from pytest_homeassistant_custom_component.typing import WebSocketGenerator
+from pytest_homeassistant_custom_component.test_util.aiohttp import AiohttpClientMocker
+from pytest_homeassistant_custom_component.typing import ClientSessionGenerator, WebSocketGenerator
 
 from custom_components.ebag.api import Cart, EbagConnectionError, EbagNotFoundError
 from custom_components.ebag.barcodes import DATA_BARCODES, BarcodeStore, normalize_barcode
 from custom_components.ebag.const import DOMAIN, EVENT_UNKNOWN_BARCODE
 from custom_components.ebag.panel import (
+    ProductImageView,
     _ws_lookup_barcode,
     _ws_overview,
     _ws_product,
@@ -429,3 +431,62 @@ async def test_barcode_lookup_does_not_touch_the_cart(
     assert known["result"]["mapping"]["product_id"] == 414458
     assert unknown["result"] == {"barcode": "999", "mapping": None}
     client.async_add_to_cart.assert_not_awaited()
+
+
+async def test_product_image_is_served_through_home_assistant_and_cached(
+    hass: HomeAssistant, hass_client: ClientSessionGenerator, aioclient_mock: AiohttpClientMocker
+) -> None:
+    aioclient_mock.get(
+        "https://ebag.bg/products/images/414458/400/webp",
+        content=b"\xff\xd8picture",
+        headers={"Content-Type": "image/jpeg"},
+    )
+    await async_setup_component(hass, "http", {})
+    hass.http.register_view(ProductImageView())
+    client = await hass_client()
+
+    first = await client.get("/api/ebag/product_image/414458")
+    second = await client.get("/api/ebag/product_image/414458")
+
+    assert first.status == 200
+    assert first.content_type == "image/jpeg"
+    assert await first.read() == b"\xff\xd8picture"
+    assert second.status == 200
+    assert aioclient_mock.call_count == 1  # the second one came from the cache
+
+
+@pytest.mark.parametrize(
+    ("path", "upstream_status", "expected"),
+    [
+        ("abc", 200, 404),  # not a product number
+        ("123456789012345", 200, 404),  # absurdly long
+        ("5", 404, 404),  # eBag has no picture
+        ("5", 500, 404),
+    ],
+)
+async def test_product_image_errors(
+    hass: HomeAssistant,
+    hass_client: ClientSessionGenerator,
+    aioclient_mock: AiohttpClientMocker,
+    path: str,
+    upstream_status: int,
+    expected: int,
+) -> None:
+    aioclient_mock.get(
+        "https://ebag.bg/products/images/5/400/webp", status=upstream_status, content=b"x"
+    )
+    await async_setup_component(hass, "http", {})
+    hass.http.register_view(ProductImageView())
+    client = await hass_client()
+
+    assert (await client.get(f"/api/ebag/product_image/{path}")).status == expected
+
+
+async def test_product_image_needs_a_signed_in_user(
+    hass: HomeAssistant, hass_client_no_auth: ClientSessionGenerator
+) -> None:
+    await async_setup_component(hass, "http", {})
+    hass.http.register_view(ProductImageView())
+    client = await hass_client_no_auth()
+
+    assert (await client.get("/api/ebag/product_image/414458")).status == 401

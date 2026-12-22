@@ -274,7 +274,7 @@ class EbagScanner extends HTMLElement {
     this._focusManual = false;
     this._pausedUntil = 0; // no code is accepted before this time (ms since the epoch)
     this._audio = null;
-    this._images = new Map(); // product id -> blob URL | Promise | null (no picture)
+    this._images = new Map(); // image id -> blob URL | Promise | null (no picture)
     this._pendingQty = new Map(); // product id -> {quantity, item, timer}
     this._pendingMap = null; // {product_id, name}: the next scan maps to this product
     this._unknown = null; // barcode waiting for a product
@@ -467,12 +467,12 @@ class EbagScanner extends HTMLElement {
 
   /* Pictures come through Home Assistant (with the user's token), so they load whatever
    * proxy or content security policy is in front of it. */
-  async _fetchImage(productId) {
+  async _fetchImage(imageId) {
     try {
       const auth = this._hass.auth;
       if (auth.expired) await auth.refreshAccessToken();
       const token = auth.data?.access_token ?? auth.accessToken;
-      const response = await fetch(`/api/ebag/product_image/${productId}`, {
+      const response = await fetch(`/api/ebag/image/${imageId}`, {
         headers: { Authorization: `Bearer ${token}` },
       });
       return response.ok ? URL.createObjectURL(await response.blob()) : null;
@@ -481,18 +481,21 @@ class EbagScanner extends HTMLElement {
     }
   }
 
-  _thumb(productId) {
+  /* The picture with this image id (not a product id: the site answers a product id with a
+   * grey placeholder). Without an image id the box stays empty. */
+  _thumb(imageId) {
     const box = this._el("div", { class: "thumb" });
+    if (!imageId) return box;
     const show = (url) => {
       if (url) box.replaceChildren(this._el("img", { src: url, alt: "" }));
     };
-    let cached = this._images.get(productId);
+    let cached = this._images.get(imageId);
     if (cached === undefined) {
-      cached = this._fetchImage(productId).then((url) => {
-        this._images.set(productId, url);
+      cached = this._fetchImage(imageId).then((url) => {
+        this._images.set(imageId, url);
         return url;
       });
-      this._images.set(productId, cached);
+      this._images.set(imageId, cached);
     }
     if (typeof cached === "string") show(cached);
     else if (cached instanceof Promise) cached.then(show);
@@ -1133,7 +1136,7 @@ class EbagScanner extends HTMLElement {
       this._render();
     };
     card.append(
-      this._el("div", { class: "item" }, this._thumb(product.product_id), info),
+      this._el("div", { class: "item" }, this._thumb(product.image_id), info),
       this._el("h2", { textContent: "How many?" }),
       this._el("div", { class: "row stepper" }, this._button("−", step(-1), "", true), input, this._button("+", step(1), "", true)),
       this._el(
@@ -1429,7 +1432,7 @@ class EbagScanner extends HTMLElement {
         })
       )
     );
-    return this._el("div", { class: "item" }, this._thumb(item.product_id), info);
+    return this._el("div", { class: "item" }, this._thumb(item.image_id), info);
   }
 
   _mappingsCard() {

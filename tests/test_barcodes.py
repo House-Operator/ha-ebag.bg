@@ -221,7 +221,9 @@ async def test_cart_sensor_shows_the_barcode_and_image(
 
     assert items[0]["barcode"] == "111"
     assert items[0]["barcodes"] == ["111"]
-    assert items[0]["image_url"] == "https://ebag.bg/products/images/4618/400/webp"
+    # The picture is addressed by its image id, not by the product id (4618).
+    assert items[0]["image_url"] == "https://ebag.bg/products/images/178320/400/webp"
+    assert items[0]["image_id"] == 178320
     assert items[1]["barcode"] is None
     assert items[1]["image_url"] is None
     assert items[2]["available"] is False
@@ -456,7 +458,8 @@ async def test_product_lookup(
         "unit_weight_text": "60 г",
         "price_eur": "0.79",
         "available": True,
-        "image_url": "https://ebag.bg/products/images/414458/400/webp",
+        "image_url": "https://ebag.bg/products/images/163422/400/webp",
+        "image_id": 163422,
     }
 
 
@@ -510,7 +513,7 @@ async def test_product_image_is_served_through_home_assistant_and_cached(
     hass: HomeAssistant, hass_client: ClientSessionGenerator, aioclient_mock: AiohttpClientMocker
 ) -> None:
     aioclient_mock.get(
-        "https://ebag.bg/products/images/414458/400/webp",
+        "https://ebag.bg/products/images/163422/400/webp",
         content=b"\xff\xd8picture",
         headers={"Content-Type": "image/jpeg"},
     )
@@ -518,8 +521,8 @@ async def test_product_image_is_served_through_home_assistant_and_cached(
     hass.http.register_view(ProductImageView())
     client = await hass_client()
 
-    first = await client.get("/api/ebag/product_image/414458")
-    second = await client.get("/api/ebag/product_image/414458")
+    first = await client.get("/api/ebag/image/163422")
+    second = await client.get("/api/ebag/image/163422")
 
     assert first.status == 200
     assert first.content_type == "image/jpeg"
@@ -552,7 +555,7 @@ async def test_product_image_errors(
     hass.http.register_view(ProductImageView())
     client = await hass_client()
 
-    assert (await client.get(f"/api/ebag/product_image/{path}")).status == expected
+    assert (await client.get(f"/api/ebag/image/{path}")).status == expected
 
 
 async def test_product_image_needs_a_signed_in_user(
@@ -562,7 +565,7 @@ async def test_product_image_needs_a_signed_in_user(
     hass.http.register_view(ProductImageView())
     client = await hass_client_no_auth()
 
-    assert (await client.get("/api/ebag/product_image/414458")).status == 401
+    assert (await client.get("/api/ebag/image/163422")).status == 401
 
 
 @pytest.mark.parametrize(

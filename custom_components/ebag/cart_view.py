@@ -21,6 +21,7 @@ def cart_item_as_dict(item: CartItem, barcodes: BarcodeStore) -> dict[str, Any]:
         "line_total_eur": str(item.line_total_eur) if item.line_total_eur is not None else None,
         "available": item.available,
         "image_url": item.image_url,
+        "image_id": item.image_id,
         "barcode": mapped[0] if mapped else None,
         "barcodes": mapped,
     }

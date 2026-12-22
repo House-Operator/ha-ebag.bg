@@ -97,6 +97,7 @@ async def test_each_account_gets_its_own_session(
 ) -> None:
     other = MockConfigEntry(
         domain=DOMAIN,
+        version=2,
         title="eBag Other",
         unique_id="99",
         data={**mock_entry.data, "email": "other@example.com"},
@@ -338,6 +339,7 @@ async def test_service_only_touches_the_chosen_account(
 ) -> None:
     other = MockConfigEntry(
         domain=DOMAIN,
+        version=2,
         title="eBag Other",
         unique_id="99",
         data=dict(mock_entry.data),
@@ -385,3 +387,28 @@ async def test_service_failures(
 
     flows = hass.config_entries.flow.async_progress_by_handler(DOMAIN)
     assert bool(flows) is starts_reauth
+
+
+async def test_version_1_entry_loses_its_saved_session(
+    hass: HomeAssistant, client: MagicMock
+) -> None:
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        version=1,
+        title="eBag Test",
+        unique_id="4242",
+        data={
+            "email": EMAIL,
+            "password": PASSWORD,
+            "otp_secret": OTP_SECRET,
+            "session_id": "session-from-version-1",
+        },
+        options={"scan_interval": 300},
+    )
+
+    await _setup(hass, entry)
+
+    assert entry.version == 2
+    assert "session_id" not in entry.data
+    assert client.constructor.call_args.kwargs["session_id"] is None
+    assert entry.data["email"] == EMAIL

@@ -100,7 +100,7 @@ def _credential_schema(*, with_email: bool) -> dict[Any, Any]:
 class EbagConfigFlow(ConfigFlow, domain=DOMAIN):
     """Handle the eBag config flow."""
 
-    VERSION = 1
+    VERSION = 2
 
     @staticmethod
     @callback

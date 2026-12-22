@@ -93,6 +93,9 @@ browser:
   (every scanned code without a mapping is remembered, also those scanned through
   `ebag.scan_barcode`; map or dismiss each), the cart lines that have no barcode yet (*Scan
   code*), and everything that is mapped, with pictures, and *Remove*.
+- **Which script is running:** the line at the bottom of the page shows the panel version and
+  how many pictures were shown or failed. If the page runs an older script than the one Home
+  Assistant now serves (a cached app, a tab left open) it says so and offers *Reload*.
 - **Pictures** are fetched through Home Assistant (from a link it signs for the page, so
   they show whatever proxy sits in front of it). Each picture is fetched from eBag once and
   kept by Home Assistant (until it restarts) and by the page. If one cannot be loaded the

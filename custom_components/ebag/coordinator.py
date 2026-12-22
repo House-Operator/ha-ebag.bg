@@ -14,7 +14,12 @@ from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, Upda
 from .api import Cart, EbagAuthError, EbagClient, EbagError, OrderSummary, Profile
 from .const import CONF_SCAN_INTERVAL, DEFAULT_SCAN_INTERVAL, DOMAIN
 from .history import DATA_HISTORY
-from .order_import import async_import_orders, has_unread_orders, is_importing
+from .order_import import (
+    async_import_details,
+    async_import_orders,
+    has_unread_orders,
+    is_importing,
+)
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -81,7 +86,8 @@ class EbagDataUpdateCoordinator(DataUpdateCoordinator[EbagData]):
             return
         for item in cart.items:
             history.observe(item.product_id, item.unit_price_eur)
-        if has_unread_orders(history, orders) and not is_importing(self.hass):
+        unread = has_unread_orders(history, orders) or bool(history.pending_details())
+        if unread and not is_importing(self.hass):
             self.config_entry.async_create_background_task(
                 self.hass, self._async_import_orders(), f"{DOMAIN} order history"
             )
@@ -94,3 +100,7 @@ class EbagDataUpdateCoordinator(DataUpdateCoordinator[EbagData]):
             )
         except EbagError as err:
             _LOGGER.warning("Could not read the order history: %s", err)
+        # The product pages and pictures are public, so they are read in any case.
+        await async_import_details(
+            self.hass, self._client, history, on_change=self.async_update_listeners
+        )

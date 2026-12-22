@@ -218,7 +218,7 @@
     },
     "import_orders": {
       "name": "Read order history",
-      "description": "Reads the delivered orders of every eBag account into the price history: the products bought and what each cost. New orders are also read by themselves. Reading many orders takes a few minutes.",
+      "description": "Reads the delivered orders of every eBag account into the price history: the products bought and what each cost. Then each product's page (description, category) and picture are read once and kept. New orders are also read by themselves. Reading many orders takes a few minutes.",
       "fields": {
         "full": {
           "name": "Read every page again",

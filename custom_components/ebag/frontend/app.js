@@ -7,6 +7,7 @@
  * and components only draw what it holds.
  */
 
+import { PAGE_SIZE } from "./lib/catalog.js";
 import { STATE, ScanFlow } from "./lib/scan-flow.js";
 import { DEFAULT_VIEW } from "./lib/cart-view.js";
 import { el } from "./components/dom.js";
@@ -78,6 +79,8 @@ export class EbagApp extends HTMLElement {
     this._view = "overview"; // "overview", "cart", "scanner" or "barcodes"
     this._mapDraft = { barcode: "", product: "" }; // the "map a barcode" form
     this._unknownDrafts = new Map(); // barcode -> product ID typed for it
+    // The products bought before, as the Barcodes page lists them (loaded a page at a time).
+    this._catalog = { query: "", filter: "unmapped", page: null, loading: false, error: null, drafts: new Map(), paint: null, timer: null, ticket: 0 };
     this.attachShadow({ mode: "open" });
   }
 
@@ -558,7 +561,10 @@ export class EbagApp extends HTMLElement {
     this._view = view;
     this._status = null;
     this._render();
-    if (view === "barcodes") await this._load(); // codes scanned elsewhere (automations, other devices)
+    if (view === "barcodes") {
+      this._catalogLoad(); // orders read in the meantime
+      await this._load(); // codes scanned elsewhere (automations, other devices)
+    }
   }
 
   _leaveScanning() {
@@ -594,11 +600,46 @@ export class EbagApp extends HTMLElement {
     else if (!this._stream) this._startCamera();
   }
 
+  /* Loads the list of products bought before. `more` adds the next page; otherwise the
+   * list starts again (a new search or filter). Only the newest answer is used. */
+  _catalogLoad({ more = false, delay = 0 } = {}) {
+    const state = this._catalog;
+    clearTimeout(state.timer);
+    const run = async () => {
+      const ticket = ++state.ticket;
+      state.loading = true;
+      state.error = null;
+      state.paint?.();
+      const offset = more && state.page ? state.page.items.length : 0;
+      try {
+        const page = await this._ws("ebag/known_products", {
+          query: state.query.trim(),
+          filter: state.filter,
+          offset,
+          limit: PAGE_SIZE,
+        });
+        if (ticket !== state.ticket) return;
+        state.page = more && state.page ? { ...page, items: [...state.page.items, ...page.items] } : page;
+      } catch (err) {
+        if (ticket !== state.ticket) return;
+        state.error = err.message || String(err);
+      } finally {
+        if (ticket === state.ticket) {
+          state.loading = false;
+          state.paint?.();
+        }
+      }
+    };
+    if (delay) state.timer = setTimeout(run, delay);
+    else run();
+  }
+
   async _map(barcode, productId) {
     const result = await this._call("map_barcode", { barcode, product_id: Number(productId) });
     if (this._mapDraft.barcode === result.barcode) this._mapDraft = { barcode: "", product: "" };
     this._unknownDrafts.delete(result.barcode);
     this._status = { text: `Mapped ${result.barcode} to ${result.name}`, kind: "ok" };
+    this._catalogLoad();
     await this._load();
     return result;
   }
@@ -618,6 +659,7 @@ export class EbagApp extends HTMLElement {
   async _unmap(barcode) {
     await this._call("unmap_barcode", { barcode });
     this._status = { text: `Removed ${barcode}`, kind: "ok" };
+    this._catalogLoad();
     await this._load();
   }
 

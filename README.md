@@ -183,6 +183,17 @@ price always comes from eBag; the history is only what it is compared with.
   its name, picture, how often and how much of it you bought, and the first and last order;
   and the price of one unit in each order (a line's price divided by its quantity, which also
   works for weighed products), plus the price each cart showed when it changed.
+- **One entry per product:** a product bought in many orders is kept once (keyed by its
+  product ID), with how many orders it was in and the price of every one. Each product's page
+  is read once too, for its description (ingredients, storage) and category, and its picture
+  is saved to disk (`.storage/ebag_images`), so the panel shows it without asking eBag again.
+  This runs in the background after the orders, the most bought products first, and
+  continues where it stopped; a product the site no longer has is not asked for again. The
+  response of `ebag.import_orders` counts the product pages and pictures too.
+- **Mapping what you bought:** the panel's *Barcodes* page lists these products, each once,
+  without a barcode first, with search (name, product ID, barcode), the prices paid and the
+  description. Type a barcode or tap *Scan code* for a product to map it; nothing is mapped
+  unless you do.
 - **Higher or lower:** each cart line (and the product sheet) compares the current unit price
   with the one paid in the last order that had the product, in cents: *▲ 0.20 EUR dearer than
   last time (1.79 EUR on 2026-12-10)*, *▼ cheaper*, or *same price*. Hovering shows the lowest

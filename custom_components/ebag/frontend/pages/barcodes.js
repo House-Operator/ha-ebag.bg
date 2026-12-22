@@ -2,6 +2,7 @@
  * without a barcode, and everything that is mapped. */
 
 import { el } from "../components/dom.js";
+import { catalogCard } from "./catalog.js";
 import { scanCard } from "./scanner.js";
 
 export function mapCard(app) {
@@ -127,5 +128,12 @@ export function mappingsCard(app) {
 }
 
 export function barcodesPage(app, keepVideo) {
-  return [scanCard(app, keepVideo), mapCard(app), unknownCard(app), unmappedItemsCard(app), mappingsCard(app)];
+  return [
+    scanCard(app, keepVideo),
+    mapCard(app),
+    unknownCard(app),
+    catalogCard(app),
+    unmappedItemsCard(app),
+    mappingsCard(app),
+  ];
 }

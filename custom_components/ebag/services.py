@@ -23,7 +23,7 @@ from .barcodes import (
 from .const import DOMAIN, EVENT_UNKNOWN_BARCODE
 from .coordinator import EbagConfigEntry
 from .history import DATA_HISTORY
-from .order_import import async_import_orders
+from .order_import import async_import_details, async_import_orders
 
 # Scanning the same barcode again for the same account within this many seconds does
 # nothing: a camera reads a code many times a second, and a shortcut can fire twice.
@@ -248,7 +248,16 @@ async def _async_import_orders(call: ServiceCall) -> dict[str, Any]:
     entries = _loaded_entries(hass)
     if not entries:
         raise ServiceValidationError("Set up and load an eBag account first.")
-    totals = {"imported": 0, "already_known": 0, "failed": 0, "not_delivered": 0}
+    totals = {
+        "imported": 0,
+        "already_known": 0,
+        "failed": 0,
+        "not_delivered": 0,
+        "product_pages_read": 0,
+        "product_pages_failed": 0,
+        "pictures_saved": 0,
+        "pictures_failed": 0,
+    }
     for entry in entries:
         try:
             result = await async_import_orders(
@@ -265,6 +274,15 @@ async def _async_import_orders(call: ServiceCall) -> dict[str, Any]:
             raise HomeAssistantError(f"eBag request failed: {err}") from err
         for key, value in result.as_dict().items():
             totals[key] += value
+    # One product database for all accounts: read each product page and picture once.
+    details = await async_import_details(
+        hass,
+        entries[0].runtime_data.client,
+        hass.data[DATA_HISTORY],
+        on_change=entries[0].runtime_data.async_update_listeners,
+    )
+    for key, value in details.as_dict().items():
+        totals[key] += value
     return totals
 
 

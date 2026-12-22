@@ -4,12 +4,9 @@ from __future__ import annotations
 
 import hashlib
 import logging
-from collections import OrderedDict
-from http import HTTPStatus
 from pathlib import Path
 from typing import Any
 
-import aiohttp
 import voluptuous as vol
 from aiohttp import web
 from homeassistant.components import frontend, panel_custom, websocket_api
@@ -17,16 +14,16 @@ from homeassistant.components.http import KEY_HASS, HomeAssistantView
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
-from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.util.hass_dict import HassKey
 
 from .api import EbagError, EbagNotFoundError
-from .api.models import product_image_url
 from .barcodes import DATA_BARCODES, barcode_problem, normalize_barcode
 from .cart_view import cart_as_list
+from .catalog import FILTERS, known_products_page
 from .const import DOMAIN
 from .coordinator import EbagConfigEntry, EbagData, EbagDataUpdateCoordinator
 from .history import DATA_HISTORY
+from .images import ImageError, images_for
 from .order_import import is_importing
 
 PANEL_URL_PATH = "ebag-scanner"
@@ -42,12 +39,7 @@ WS_REFRESH = "ebag/refresh"
 WS_PRODUCT = "ebag/product"
 WS_LOOKUP_BARCODE = "ebag/lookup_barcode"
 WS_FORGET_UNKNOWN = "ebag/forget_unknown"
-
-
-IMAGE_CACHE_SIZE = 256
-MAX_IMAGE_BYTES = 2_000_000
-IMAGE_CHUNK_BYTES = 65_536
-IMAGE_TIMEOUT = aiohttp.ClientTimeout(total=10)
+WS_KNOWN_PRODUCTS = "ebag/known_products"
 
 
 _LOGGER = logging.getLogger(__name__)
@@ -91,64 +83,29 @@ def _served_file(path: str) -> Path | None:
 
 
 class ProductImageView(HomeAssistantView):
-    """Serves a product picture from eBag, for the panel (which sends its access token).
+    """Serves a product picture, for the panel (which sends its access token).
 
     Going through Home Assistant means the picture loads whatever content security
-    policy or proxy sits in front of Home Assistant, and each picture is fetched once.
+    policy or proxy sits in front of Home Assistant. Each picture is fetched from eBag
+    once and kept on disk (see `images.py`).
     """
 
     url = "/api/ebag/image/{image_id}"
     name = "api:ebag:image"
 
-    def __init__(self) -> None:
-        self._cache: OrderedDict[int, tuple[bytes, str]] = OrderedDict()
-
     async def get(self, request: web.Request, image_id: str) -> web.Response:
         """Return a picture, by the image id the cart and product data give."""
         if not (image_id.isascii() and image_id.isdigit()) or len(image_id) > 12:
             raise web.HTTPNotFound
-        number = int(image_id)
-        if number not in self._cache:
-            self._cache[number] = await self._fetch(request.app[KEY_HASS], number)
-            while len(self._cache) > IMAGE_CACHE_SIZE:
-                self._cache.popitem(last=False)
-        body, content_type = self._cache[number]
+        try:
+            body, content_type = await images_for(request.app[KEY_HASS]).async_get(int(image_id))
+        except ImageError as err:
+            raise (web.HTTPNotFound if err.not_found else web.HTTPBadGateway) from err
         return web.Response(
             body=body,
             content_type=content_type,
             headers={"Cache-Control": "private, max-age=86400"},
         )
-
-    @staticmethod
-    async def _fetch(hass: HomeAssistant, image_id: int) -> tuple[bytes, str]:
-        session = async_get_clientsession(hass)
-        try:
-            async with session.get(product_image_url(image_id), timeout=IMAGE_TIMEOUT) as response:
-                if response.status != HTTPStatus.OK:
-                    _LOGGER.warning(
-                        "eBag answered HTTP %s for picture %s", response.status, image_id
-                    )
-                    raise web.HTTPNotFound
-                content_type = response.content_type
-                if not content_type.startswith("image/"):
-                    _LOGGER.warning(
-                        "eBag sent %s instead of a picture for picture %s", content_type, image_id
-                    )
-                    raise web.HTTPNotFound
-                # `read(n)` returns whatever has arrived so far, which cut pictures off.
-                # Read to the end; a connection that drops early raises ClientPayloadError.
-                chunks: list[bytes] = []
-                size = 0
-                async for chunk in response.content.iter_chunked(IMAGE_CHUNK_BYTES):
-                    size += len(chunk)
-                    if size > MAX_IMAGE_BYTES:
-                        raise web.HTTPNotFound
-                    chunks.append(chunk)
-                body = b"".join(chunks)
-        except (aiohttp.ClientError, TimeoutError) as err:
-            _LOGGER.warning("Could not fetch picture %s from eBag: %s", image_id, err)
-            raise web.HTTPBadGateway from err
-        return body, content_type
 
 
 async def async_setup_frontend(hass: HomeAssistant) -> None:
@@ -162,6 +119,7 @@ async def async_setup_frontend(hass: HomeAssistant) -> None:
         _ws_product,
         _ws_lookup_barcode,
         _ws_forget_unknown,
+        _ws_known_products,
     ):
         websocket_api.async_register_command(hass, command)
 
@@ -277,6 +235,7 @@ def _history_view(hass: HomeAssistant) -> dict[str, Any] | None:
         "orders": history.order_count,
         "products": history.product_count,
         "complete": history.complete,
+        "details": history.details_count,
         "importing": is_importing(hass),
     }
 
@@ -441,3 +400,34 @@ async def _ws_forget_unknown(
     """Drop a scanned code from the list of codes waiting to be mapped."""
     await hass.data[DATA_BARCODES].async_forget_unknown(msg["barcode"])
     connection.send_result(msg["id"], None)
+
+
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): WS_KNOWN_PRODUCTS,
+        vol.Optional("query", default=""): vol.All(str, vol.Length(max=100)),
+        vol.Optional("filter", default="all"): vol.In(FILTERS),
+        vol.Optional("offset", default=0): vol.All(int, vol.Range(min=0)),
+        vol.Optional("limit", default=30): vol.All(int, vol.Range(min=1, max=100)),
+    }
+)
+@callback
+def _ws_known_products(
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
+) -> None:
+    """The products bought before, once each, with their barcodes, for mapping."""
+    history = hass.data.get(DATA_HISTORY)
+    if history is None:
+        connection.send_error(msg["id"], "not_ready", "The order history is not loaded yet.")
+        return
+    connection.send_result(
+        msg["id"],
+        known_products_page(
+            history,
+            hass.data[DATA_BARCODES],
+            query=msg["query"],
+            only=msg["filter"],
+            offset=msg["offset"],
+            limit=msg["limit"],
+        ),
+    )

@@ -10,8 +10,9 @@ from dataclasses import dataclass
 from homeassistant.core import HomeAssistant
 from homeassistant.util.hass_dict import HassKey
 
-from .api import EbagAuthError, EbagClient, EbagError, OrderSummary
+from .api import EbagAuthError, EbagClient, EbagError, EbagNotFoundError, OrderSummary
 from .history import PriceHistory
+from .images import async_save_pictures
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -31,6 +32,10 @@ class ImportResult:
     known: int = 0  # delivered orders that had been read before
     failed: int = 0  # orders that could not be read; they are tried again next time
     skipped: int = 0  # orders not delivered yet
+    details: int = 0  # products whose page was read now
+    details_failed: int = 0  # products whose page could not be read; tried again next time
+    pictures: int = 0  # pictures saved now
+    pictures_failed: int = 0  # pictures that could not be saved; tried again next time
 
     def as_dict(self) -> dict[str, int]:
         """The result as plain data, for the action's response."""
@@ -39,6 +44,10 @@ class ImportResult:
             "already_known": self.known,
             "failed": self.failed,
             "not_delivered": self.skipped,
+            "product_pages_read": self.details,
+            "product_pages_failed": self.details_failed,
+            "pictures_saved": self.pictures,
+            "pictures_failed": self.pictures_failed,
         }
 
 
@@ -113,6 +122,58 @@ async def async_import_orders(
         result.imported,
         result.known,
         result.failed,
+    )
+    return result
+
+
+async def async_import_details(
+    hass: HomeAssistant,
+    client: EbagClient,
+    history: PriceHistory,
+    *,
+    pause: float | None = None,
+    on_change: Callable[[], None] | None = None,
+) -> ImportResult:
+    """Read each bought product's page (description, category) and save its picture.
+
+    The products come from the orders, each once however often it was bought. The pages
+    and pictures are public, so no sign-in is needed. The most bought products come first,
+    the work is saved as it goes, and what failed is tried again next time. A product the
+    site no longer has is marked done, so it is not asked for again.
+    """
+    pause = IMPORT_PAUSE_SECONDS if pause is None else pause
+    lock = hass.data.setdefault(DATA_IMPORT_LOCK, asyncio.Lock())
+    result = ImportResult()
+    if lock.locked():
+        return result
+    async with lock:
+        for product_id in history.pending_details():
+            if pause:
+                await asyncio.sleep(pause)
+            try:
+                product = await client.async_get_product(product_id)
+            except EbagNotFoundError:
+                history.set_details(product_id, None, None)
+            except EbagError as err:
+                _LOGGER.warning("Could not read product %s: %s", product_id, err)
+                result.details_failed += 1
+                continue
+            else:
+                history.set_details(product_id, product.description, product.category_id)
+            result.details += 1
+            if result.details % SAVE_EVERY == 0:
+                await history.async_save()
+        await history.async_save()
+        wanted = [p.image_id for p in history.products() if p.image_id]
+        result.pictures, result.pictures_failed = await async_save_pictures(hass, wanted, pause)
+        if result.details and on_change is not None:
+            on_change()
+    _LOGGER.info(
+        "Product pages: %d read, %d failed; pictures: %d saved, %d failed",
+        result.details,
+        result.details_failed,
+        result.pictures,
+        result.pictures_failed,
     )
     return result
 

@@ -49,6 +49,26 @@ def load_fixture(name: str) -> Any:
 
 
 @pytest.fixture(autouse=True)
+def picture_folder(tmp_path: Path) -> Iterator[None]:
+    """Keep pictures in a folder of the test, not in the test config shared by every run."""
+    with patch("custom_components.ebag.images.images_folder", lambda hass: tmp_path / "pictures"):
+        yield
+
+
+@pytest.fixture(autouse=True)
+def no_picture_requests(request: pytest.FixtureRequest) -> Iterator[None]:
+    """No test asks eBag for a picture, unless it says it wants the real fetch."""
+    if request.node.get_closest_marker("real_pictures") or "aioclient_mock" in request.fixturenames:
+        yield
+        return
+    with patch(
+        "custom_components.ebag.images.ImageCache._fetch",
+        AsyncMock(return_value=(b"RIFF----WEBP", "image/webp")),
+    ):
+        yield
+
+
+@pytest.fixture(autouse=True)
 def _enable_custom_integrations(enable_custom_integrations: None) -> None:
     """Let Home Assistant load the integration under test."""
 

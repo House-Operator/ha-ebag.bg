@@ -47,17 +47,17 @@ class ProductImageView(HomeAssistantView):
     policy or proxy sits in front of Home Assistant, and each picture is fetched once.
     """
 
-    url = "/api/ebag/product_image/{product_id}"
-    name = "api:ebag:product_image"
+    url = "/api/ebag/image/{image_id}"
+    name = "api:ebag:image"
 
     def __init__(self) -> None:
         self._cache: OrderedDict[int, tuple[bytes, str]] = OrderedDict()
 
-    async def get(self, request: web.Request, product_id: str) -> web.Response:
-        """Return the picture of a product."""
-        if not (product_id.isascii() and product_id.isdigit()) or len(product_id) > 12:
+    async def get(self, request: web.Request, image_id: str) -> web.Response:
+        """Return a picture, by the image id the cart and product data give."""
+        if not (image_id.isascii() and image_id.isdigit()) or len(image_id) > 12:
             raise web.HTTPNotFound
-        number = int(product_id)
+        number = int(image_id)
         if number not in self._cache:
             self._cache[number] = await self._fetch(request.app[KEY_HASS], number)
             while len(self._cache) > IMAGE_CACHE_SIZE:
@@ -70,12 +70,10 @@ class ProductImageView(HomeAssistantView):
         )
 
     @staticmethod
-    async def _fetch(hass: HomeAssistant, product_id: int) -> tuple[bytes, str]:
+    async def _fetch(hass: HomeAssistant, image_id: int) -> tuple[bytes, str]:
         session = async_get_clientsession(hass)
         try:
-            async with session.get(
-                product_image_url(product_id), timeout=IMAGE_TIMEOUT
-            ) as response:
+            async with session.get(product_image_url(image_id), timeout=IMAGE_TIMEOUT) as response:
                 if response.status != HTTPStatus.OK:
                     raise web.HTTPNotFound
                 content_type = response.content_type
@@ -125,7 +123,9 @@ def async_remove_panel(hass: HomeAssistant) -> None:
 
 def _account_view(hass: HomeAssistant, entry: EbagConfigEntry) -> dict[str, Any]:
     """One loaded account with its cart, as the panel shows it."""
-    device = dr.async_get(hass).async_get_device(identifiers={(DOMAIN, entry.entry_id)})
+    device = dr.async_get(hass).async_get_device_by_identifier(
+        (DOMAIN, entry.entry_id), entry.entry_id
+    )
     cart = entry.runtime_data.data.cart
     return {
         "entry_id": entry.entry_id,
@@ -212,6 +212,7 @@ async def _ws_product(
             "price_eur": str(product.price_eur) if product.price_eur is not None else None,
             "available": product.available,
             "image_url": product.image_url,
+            "image_id": product.image_id,
         },
     )
 

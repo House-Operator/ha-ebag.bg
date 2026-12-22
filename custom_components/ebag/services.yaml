@@ -1,8 +1,10 @@
 add_to_cart:
-  target:
-    device:
-      integration: ebag
   fields:
+    device_id:
+      required: true
+      selector:
+        device:
+          integration: ebag
     product_id:
       required: true
       example: 4618
@@ -19,10 +21,12 @@ add_to_cart:
           mode: box
 
 set_cart_quantity:
-  target:
-    device:
-      integration: ebag
   fields:
+    device_id:
+      required: true
+      selector:
+        device:
+          integration: ebag
     product_id:
       required: true
       example: 4618
@@ -40,10 +44,12 @@ set_cart_quantity:
           mode: box
 
 remove_from_cart:
-  target:
-    device:
-      integration: ebag
   fields:
+    device_id:
+      required: true
+      selector:
+        device:
+          integration: ebag
     product_id:
       required: true
       example: 4618
@@ -53,6 +59,9 @@ remove_from_cart:
           mode: box
 
 clear_cart:
-  target:
-    device:
-      integration: ebag
+  fields:
+    device_id:
+      required: true
+      selector:
+        device:
+          integration: ebag

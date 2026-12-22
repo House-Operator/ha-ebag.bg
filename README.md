@@ -35,7 +35,7 @@ seen. Data is refreshed every
 
 ## Cart actions
 
-Four actions change the cart of an account. Choose the account's device as the target.
+Four actions change the cart of an account. Choose the account in the action's *Account* field.
 
 | Action | Fields |
 | --- | --- |
@@ -49,9 +49,8 @@ attribute. The cart sensor refreshes right after each action.
 
 ```yaml
 action: ebag.add_to_cart
-target:
-  device_id: <your eBag account device>
 data:
+  device_id: <the eBag account's device ID>
   product_id: 4618
   quantity: 2
 ```

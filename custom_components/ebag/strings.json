@@ -91,6 +91,10 @@
       "name": "Add to cart",
       "description": "Adds a product to the cart of an eBag account.",
       "fields": {
+        "device_id": {
+          "name": "Account",
+          "description": "The eBag account (device) to change the cart of."
+        },
         "product_id": {
           "name": "Product ID",
           "description": "The eBag product number, as in the product's address on the website."
@@ -105,6 +109,10 @@
       "name": "Set cart quantity",
       "description": "Sets the quantity of a product that is already in the cart.",
       "fields": {
+        "device_id": {
+          "name": "Account",
+          "description": "The eBag account (device) to change the cart of."
+        },
         "product_id": {
           "name": "Product ID",
           "description": "The eBag product number."
@@ -119,6 +127,10 @@
       "name": "Remove from cart",
       "description": "Removes a product from the cart.",
       "fields": {
+        "device_id": {
+          "name": "Account",
+          "description": "The eBag account (device) to change the cart of."
+        },
         "product_id": {
           "name": "Product ID",
           "description": "The eBag product number."
@@ -127,7 +139,13 @@
     },
     "clear_cart": {
       "name": "Clear cart",
-      "description": "Removes every product from the cart."
+      "description": "Removes every product from the cart.",
+      "fields": {
+        "device_id": {
+          "name": "Account",
+          "description": "The eBag account (device) to change the cart of."
+        }
+      }
     }
   }
 }

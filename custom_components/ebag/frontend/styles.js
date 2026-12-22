@@ -1,0 +1,127 @@
+/* Styles of the panel: design tokens, the shell, and the components. */
+
+export const STYLE = `
+  /* Design tokens. Colours come from the Home Assistant theme, so light, dark and custom
+   * themes apply; the fallbacks are only for running outside Home Assistant. */
+  :host {
+    --ebag-surface: var(--card-background-color, #fff);
+    --ebag-text: var(--primary-text-color, #212121);
+    --ebag-muted: var(--secondary-text-color, #727272);
+    --ebag-border: var(--divider-color, #dcdcdc);
+    --ebag-subtle: var(--secondary-background-color, #eee);
+    --ebag-accent: var(--primary-color, #03a9f4);
+    --ebag-on-accent: var(--text-primary-color, #fff);
+    --ebag-danger: var(--error-color, #b00020);
+    --ebag-success: var(--success-color, #2e7d32);
+    --ebag-warning: var(--warning-color, #b26a00);
+    --ebag-space-1: 4px; --ebag-space-2: 8px; --ebag-space-3: 12px; --ebag-space-4: 16px; --ebag-space-5: 24px;
+    --ebag-radius: 12px; --ebag-radius-sm: 8px;
+    --ebag-shadow: var(--ha-card-box-shadow, 0 1px 3px rgba(0,0,0,.2));
+    --ebag-touch: 44px;
+    display: block; padding: var(--ebag-space-4); color: var(--ebag-text);
+    font-family: var(--paper-font-body1_-_font-family, var(--ha-font-family-body, sans-serif));
+    box-sizing: border-box;
+  }
+  /* The shell: an app bar, the sections, and the page. Narrow screens stack them; wide ones
+   * put the sections in a column on the left. */
+  .shell { max-width: 1180px; margin: 0 auto; display: grid; gap: var(--ebag-space-3);
+    grid-template-columns: minmax(0, 1fr); }
+  .app-bar { display: flex; flex-wrap: wrap; align-items: center; gap: var(--ebag-space-3); }
+  .app-bar h1 { margin: 0; flex: 1 1 auto; }
+  .app-bar .account { display: flex; align-items: center; gap: var(--ebag-space-2); }
+  .nav { display: flex; gap: var(--ebag-space-2); overflow-x: auto; position: sticky; top: 0; z-index: 2;
+    padding: var(--ebag-space-1) 0; background: var(--primary-background-color, transparent); }
+  .nav button { flex: 1 0 auto; white-space: nowrap; font-weight: 500; }
+  .nav button[aria-current="page"] { background: var(--ebag-accent); color: var(--ebag-on-accent); border-color: transparent; }
+  .page { min-width: 0; }
+  .grid { display: grid; gap: var(--ebag-space-3); grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); margin-bottom: var(--ebag-space-3); }
+  .stat { background: var(--ebag-surface); border-radius: var(--ebag-radius); padding: var(--ebag-space-3);
+    box-shadow: var(--ebag-shadow); min-width: 0; }
+  .stat .label { font-size: 13px; color: var(--ebag-muted); }
+  .stat .value { font-size: 24px; font-weight: 600; overflow-wrap: anywhere; }
+  .stat .note { font-size: 12px; color: var(--ebag-muted); }
+  .avatar-lg { width: 48px; height: 48px; border-radius: 50%; object-fit: cover; flex: none; background: var(--ebag-subtle); }
+  .dot { display: inline-block; width: 10px; height: 10px; border-radius: 50%; margin-right: 6px; background: var(--ebag-muted); }
+  .dot.ok { background: var(--ebag-success); }
+  .dot.bad { background: var(--ebag-danger); }
+  .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+  button:focus-visible, input:focus-visible, select:focus-visible, a:focus-visible {
+    outline: 3px solid var(--ebag-accent); outline-offset: 2px; }
+  button, select, input { min-height: var(--ebag-touch); }
+  input[type=checkbox] { min-height: 0; }
+  @media (min-width: 900px) {
+    :host { padding: var(--ebag-space-5); }
+    .shell { grid-template-columns: 200px minmax(0, 1fr); align-items: start; }
+    .app-bar { grid-column: 1 / -1; }
+    .nav { flex-direction: column; overflow: visible; position: sticky; top: var(--ebag-space-4); }
+    .nav button { text-align: left; }
+    .grid { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after { transition: none !important; animation: none !important; scroll-behavior: auto !important; }
+  }
+  h1 { font-size: 22px; margin: 0 0 12px; }
+  h2 { font-size: 16px; margin: 20px 0 8px; }
+  .card { background: var(--ebag-surface); border-radius: 12px; padding: 12px;
+    box-shadow: var(--ha-card-box-shadow, 0 1px 3px rgba(0,0,0,.2)); margin-bottom: 12px; }
+  .viewfinder { position: relative; overflow: hidden; border-radius: 8px; line-height: 0; background: #000; }
+  video { width: 100%; height: auto; display: block; }
+  .guide { position: absolute; left: 3%; top: 30%; width: 94%; height: 40%; box-sizing: border-box;
+    border: 3px solid rgba(255,255,255,.95); border-radius: 10px; pointer-events: none;
+    box-shadow: 0 0 0 2px rgba(0,0,0,.45), inset 0 0 0 2px rgba(0,0,0,.25); }
+  .guide.hit { border-color: #4caf50; }
+  .coach { position: absolute; left: 0; right: 0; bottom: 0; padding: 8px 10px; line-height: 1.3;
+    font-size: 14px; color: #fff; background: rgba(0,0,0,.7); text-align: center; }
+  .coach.dark { background: rgba(190,90,0,.9); }
+  .coach.ok { background: rgba(46,125,50,.92); }
+  .live { font: 12px monospace; color: var(--ebag-muted); margin: 6px 0; overflow-wrap: anywhere; }
+  .read { font-weight: 500; margin: 4px 0; overflow-wrap: anywhere; }
+  .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin: 8px 0; }
+  button, select, input { font: inherit; padding: 8px 12px; border-radius: 8px;
+    border: 1px solid var(--ebag-border); background: var(--ebag-surface);
+    color: var(--ebag-text); }
+  button.primary { background: var(--ebag-accent); color: var(--ebag-on-accent); border: 0; }
+  button.danger { color: var(--ebag-danger); }
+  input { flex: 1; min-width: 120px; }
+  .status { padding: 8px 12px; border-radius: 8px; margin: 8px 0; background: var(--ebag-subtle); }
+  .status.ok { background: var(--ebag-success); color: #fff; }
+  .status.error { background: var(--ebag-danger); color: #fff; }
+  .item { display: flex; gap: 12px; align-items: center; padding: 8px 0;
+    border-top: 1px solid var(--ebag-border); }
+  .item:first-child { border-top: 0; }
+  .thumb { width: 56px; height: 56px; border-radius: 6px; overflow: hidden; flex: none;
+    background: var(--ebag-subtle); }
+  .thumb img { width: 100%; height: 100%; object-fit: contain; display: block; }
+  .swipe { position: relative; overflow: hidden; border-top: 1px solid var(--ebag-border); }
+  .swipe .item { border-top: 0; padding: 8px 0; }
+  .swipe-bg { position: absolute; inset: 0; display: flex; align-items: center; justify-content: flex-end;
+    padding-right: 24px; background: var(--ebag-danger); color: #fff; font-weight: 600; }
+  .swipe-fg { position: relative; background: var(--ebag-surface); touch-action: pan-y; -webkit-user-select: none; user-select: none; -webkit-touch-callout: none;
+    transition: transform .2s; }
+  .swipe-fg.dragging { transition: none; }
+  .summary { font-size: 18px; font-weight: 600; margin: 2px 0; }
+  .status button { margin-left: 8px; }
+  .stepper button { min-width: 44px; font-size: 18px; }
+  .check { display: block; margin: 8px 0; font-size: 14px; }
+  input[type=checkbox] { flex: none; min-width: 0; }
+  input[type=range] { flex: 1; min-width: 80px; padding: 0; }
+  .item .info { flex: 1; min-width: 0; }
+  .item .name { font-weight: 500; overflow-wrap: anywhere; }
+  .item .meta { font-size: 13px; color: var(--ebag-muted); overflow-wrap: anywhere; }
+  .unavailable { color: var(--ebag-danger); font-weight: 500; }
+  .hint { font-size: 13px; color: var(--ebag-muted); }
+  .sheet { border: 2px solid var(--ebag-accent); }
+  .tabs { display: flex; gap: 8px; margin: 0 0 12px; }
+  .tabs button { flex: 1; font-weight: 500; }
+  .tabs button.active { background: var(--ebag-accent); color: var(--ebag-on-accent); border: 0; }
+  .nopic { width: 100%; height: 100%; display: flex; align-items: center; justify-content: center;
+    color: var(--ebag-danger); font-weight: 700; }
+  .avatar { width: 40px; height: 40px; border-radius: 50%; object-fit: cover; flex: none; }
+  .trend { font-size: 13px; font-weight: 500; }
+  .trend.higher { color: var(--ebag-danger); }
+  .trend.lower { color: var(--ebag-success); }
+  .trend.same { color: var(--ebag-muted); font-weight: 400; }
+  .item .code { font-family: monospace; }
+  input.qty { flex: 0 1 80px; min-width: 60px; text-align: center; }
+  button:disabled, input:disabled, select:disabled { opacity: .5; }
+`;

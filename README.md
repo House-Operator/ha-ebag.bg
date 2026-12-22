@@ -87,12 +87,18 @@ browser:
   ID (for example `414458`); after mapping it, the same sheet opens. *Map later* leaves it
   for the *Barcodes* page.
 - **Add by product ID:** type an ID, check the product, choose the quantity.
-- **Two pages:** *Cart* (scan, add by ID, the cart lines) and *Barcodes*. The Barcodes page
-  has its own scanner that only fills in a form and never touches the cart, a *Map a
+- **Four pages**, chosen in the bar at the top (a column on the left on wide screens):
+  *Overview* (account status, cart value, price history and barcode counts, shortcuts),
+  *Cart* (the cart lines), *Scanner* (scan, add by product ID) and *Barcodes*. The Barcodes
+  page has its own scanner that only fills in a form and never touches the cart, a *Map a
   barcode* form (barcode plus product ID or a cart line), the codes *waiting to be mapped*
   (every scanned code without a mapping is remembered, also those scanned through
   `ebag.scan_barcode`; map or dismiss each), the cart lines that have no barcode yet (*Scan
-  code*), and everything that is mapped, with pictures, and *Remove*.
+  code*), and everything that is mapped, with pictures, and *Remove*. Switching page stops
+  the camera and drops a sheet that was waiting for confirmation, so nothing is added by
+  leaving a page.
+- **Theme and layout:** the panel takes its colours from the Home Assistant theme (light,
+  dark or a custom one) and adapts to phone, tablet and desktop widths.
 - **Which script is running:** the line at the bottom of the page shows the panel version and
   how many pictures were shown or failed. If the page runs an older script than the one Home
   Assistant now serves (a cached app, a tab left open) it says so and offers *Reload*.
@@ -245,6 +251,23 @@ python -m venv .venv && .venv/bin/pip install -r requirements_test.txt
 
 The client in `custom_components/ebag/api/` has no Home Assistant dependency apart from
 `aiohttp`. Its tests run against a small fake of the website.
+
+The panel (`custom_components/ebag/frontend/`) is plain JavaScript in native ES modules,
+with no build step. `ebag-scanner.js` is the entry and only registers the element;
+`app.js` holds the state and the camera, scanner and cart logic; `pages/` has one module
+per page, `components/` the shared pieces (`el()`, shell, stat card, swipe row, price
+trend), `lib/` the pure helpers (formatting, constants, the barcode decoder) and
+`styles.js` the design tokens and layout. Colours come from Home Assistant theme variables.
+Home Assistant serves the folder with `Cache-Control: no-cache`, and the address of the
+entry script carries a fingerprint of every file in it. Checks (Node 24):
+
+```
+npm ci
+npm run lint
+npm test
+```
+
+`docs/frontend-audit.md` describes the panel as it was before the redesign.
 
 ## Disclaimer
 

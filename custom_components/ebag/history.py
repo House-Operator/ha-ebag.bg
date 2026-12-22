@@ -85,6 +85,8 @@ class KnownProduct:
     category_id: int | None = None
     # Whether the product's page was read (it can be gone from the site: then it is done too).
     details_done: bool = False
+    # Whether eBag no longer has the product: its page is gone, so it cannot be added.
+    gone: bool = False
 
     def as_dict(self) -> dict[str, Any]:
         """The product as plain data, for storage and responses."""
@@ -101,6 +103,7 @@ class KnownProduct:
             "description": self.description,
             "category_id": self.category_id,
             "details_done": self.details_done,
+            "gone": self.gone,
         }
 
     @classmethod
@@ -118,7 +121,11 @@ class KnownProduct:
             last_ordered=date.fromisoformat(data["last_ordered"]),
             description=data.get("description"),
             category_id=data.get("category_id"),
-            details_done=bool(data.get("details_done")),
+            # Before `gone` was kept, a page the site did not have was "done" with no category.
+            # Those are read once more, so the ones that are gone can be told apart.
+            details_done=bool(data.get("details_done"))
+            and ("gone" in data or data.get("category_id") is not None),
+            gone=bool(data.get("gone")),
         )
 
 
@@ -204,15 +211,32 @@ class PriceHistory:
         return sum(1 for p in self._products.values() if p.details_done)
 
     def set_details(
-        self, product_id: int, description: str | None, category_id: int | None
+        self,
+        product_id: int,
+        description: str | None,
+        category_id: int | None,
+        *,
+        gone: bool = False,
     ) -> None:
-        """Keep what the product's page says. None for both marks a product the site lost."""
+        """Keep what the product's page says; `gone` marks a product the site no longer has."""
         known = self._products.get(product_id)
         if known is None:
             return
         self._products[product_id] = replace(
-            known, description=description, category_id=category_id, details_done=True
+            known,
+            description=description,
+            category_id=category_id,
+            details_done=True,
+            gone=gone,
         )
+
+    def set_gone(self, product_id: int, gone: bool) -> bool:
+        """Note that eBag has, or no longer has, a product. True when that changed anything."""
+        known = self._products.get(product_id)
+        if known is None or known.gone == gone:
+            return False
+        self._products[product_id] = replace(known, gone=gone)
+        return True
 
     def product(self, product_id: int) -> KnownProduct | None:
         """A product bought before."""
@@ -333,6 +357,7 @@ class PriceHistory:
             description=known.description,
             category_id=known.category_id,
             details_done=known.details_done,
+            gone=known.gone,
         )
 
     def _add_point(self, product_id: int, point: PricePoint) -> None:

@@ -11,8 +11,13 @@ function resultRow(app, item, actionLabel, onPick) {
     el("div", { class: "name", textContent: item.name }),
     el("div", { class: "meta", textContent: resultMeta(item, inCart) })
   );
-  if (item.available === false) info.append(el("div", { class: "unavailable", textContent: "Not available" }));
-  const button = app._button(actionLabel, () => onPick(item), "", true);
+  if (item.gone) {
+    info.append(el("div", { class: "unavailable", textContent: "No longer on eBag. It cannot be added." }));
+  } else if (item.available === false) {
+    info.append(el("div", { class: "unavailable", textContent: "Not available" }));
+  }
+  const button = app._button(item.gone ? "Not on eBag" : actionLabel, () => onPick(item), "", true);
+  button.disabled = Boolean(item.gone);
   button.setAttribute("aria-label", `${actionLabel}: ${item.name}`);
   info.append(el("div", { class: "row" }, button));
   return el("div", { class: "item" }, app._thumb(item.image_id, { productId: item.product_id, name: item.name }), info);

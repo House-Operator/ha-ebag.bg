@@ -153,7 +153,7 @@ async def async_import_details(
             try:
                 product = await client.async_get_product(product_id)
             except EbagNotFoundError:
-                history.set_details(product_id, None, None)
+                history.set_details(product_id, None, None, gone=True)
             except EbagError as err:
                 _LOGGER.warning("Could not read product %s: %s", product_id, err)
                 result.details_failed += 1

@@ -32,7 +32,7 @@ import { formatQuantity, roundQuantity } from "./lib/format.js";
 import { barcodesPage } from "./pages/barcodes.js";
 import { cartCard } from "./pages/cart.js";
 import { overviewPage } from "./pages/overview.js";
-import { confirmationParts, scannerPage } from "./pages/scanner.js";
+import { confirmationParts, scanCard } from "./pages/scanner.js";
 import { STYLE } from "./styles.js";
 
 export class EbagApp extends HTMLElement {
@@ -77,14 +77,13 @@ export class EbagApp extends HTMLElement {
     this._working = false; // a change or refresh is running
     this._syncedAt = null;
     this._codeDraft = "";
-    this._productDraft = "";
     this._status = null; // {text, kind, action?: {label, run}}
     this._cartUi = { ...DEFAULT_VIEW }; // search, sort and filter of the cart page
     this._prices = null; // the product whose price history is open: {productId, name, pinned, rect}
     this._priceCache = new Map(); // product id -> {status, points, error, at}
     this._priceOff = null; // removes the listeners that close an open price history
     this._finders = {}; // product searches by name ("cart", "map"): text, results, answer in flight
-    this._view = "overview"; // "overview", "cart", "scanner" or "barcodes"
+    this._view = "overview"; // "overview", "cart" or "barcodes"
     this._mapDraft = { barcode: "", product: "" }; // the "map a barcode" form
     this._unknownDrafts = new Map(); // barcode -> product ID typed for it
     this._conflict = null; // a barcode that belongs to another product, waiting for a decision
@@ -733,6 +732,13 @@ export class EbagApp extends HTMLElement {
     this._priceOff = null;
   }
 
+  /* Starts adding a product from any page: it is looked up and the "How many?" sheet is
+   * shown on the Cart page. Nothing is added until it is confirmed there. */
+  async _addProduct(productId) {
+    await this._showView("cart");
+    this._lookupProduct(productId);
+  }
+
   /* The state of the product search called `name`. */
   _finder(name) {
     return (this._finders[name] ??= newFinder());
@@ -963,7 +969,7 @@ export class EbagApp extends HTMLElement {
       this._lastSource === "native" &&
       this._native &&
       !this._nativeOpen &&
-      this._view === "scanner" &&
+      this._view === "cart" &&
       !this._add &&
       !this._unknown &&
       !this._working
@@ -1345,8 +1351,7 @@ export class EbagApp extends HTMLElement {
     }
     const page = {
       overview: () => overviewPage(this),
-      cart: () => [...confirmationParts(this), cartCard(this)],
-      scanner: () => scannerPage(this, keepVideo),
+      cart: () => [...confirmationParts(this), scanCard(this, keepVideo), cartCard(this)],
       barcodes: () => barcodesPage(this, keepVideo),
     }[this._view]();
     const notices = [...unavailable, staleBanner(this)];

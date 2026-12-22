@@ -27,10 +27,7 @@ export function cartCard(app) {
   if (!items.length) {
     card.append(
       el("div", { class: "hint", textContent: "The cart is empty." }),
-      el("div", { class: "row" },
-        app._button("Scan a product", () => app._showView("scanner"), "primary", true),
-        app._button("Add by product ID", () => app._showView("scanner"), "", true)
-      ),
+      el("div", { class: "hint", textContent: "Search below by name or product number, or scan a barcode above." }),
       searchOnly(app, view),
       finder
     );
@@ -77,7 +74,7 @@ function searchOnly(app, view) {
   const search = el("input", {
     id: "ebag-cart-search",
     type: "search",
-    placeholder: "Search for a product to add",
+    placeholder: "Product name or number",
     value: view.query,
     autocomplete: "off",
   });
@@ -96,7 +93,7 @@ function toolbar(app, items, view, refresh) {
   const search = el("input", {
     id: "ebag-cart-search",
     type: "search",
-    placeholder: "Search the cart and eBag by name, ID or barcode",
+    placeholder: "Search the cart and eBag: name, product number or barcode",
     value: view.query,
     autocomplete: "off",
   });
@@ -166,7 +163,7 @@ export function cartLine(app, item) {
       quantity,
       app._button("+", () => app._bumpQuantity(item, 1), "", true),
       app._button("Remove", () => app._remove(item), "danger"),
-      app._button(item.barcode ? "Add code" : "Scan code", () => app._scanFor(item, "scanner"))
+      app._button(item.barcode ? "Add code" : "Scan code", () => app._scanFor(item, "cart"))
     )
   );
   return el("div", { class: "item" }, app._thumb(item.image_id, { productId: item.product_id, name: item.name }), info);

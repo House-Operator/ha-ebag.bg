@@ -13,6 +13,7 @@ from homeassistant.core import HomeAssistant
 from pytest_homeassistant_custom_component.test_util.aiohttp import AiohttpClientMocker
 from pytest_homeassistant_custom_component.typing import WebSocketGenerator
 
+from custom_components.ebag.api import EbagNotFoundError
 from custom_components.ebag.barcodes import DATA_BARCODES
 from custom_components.ebag.history import DATA_HISTORY
 from custom_components.ebag.search import (
@@ -72,6 +73,7 @@ def test_a_hit_becomes_a_product_with_a_price_text() -> None:
         "unit_weight_text": "1 кг",
         "price_eur": "1.86",
         "available": True,
+        "gone": False,
     }
 
 
@@ -355,3 +357,102 @@ async def test_a_very_long_query_is_refused(
     )
 
     assert reply["success"] is False
+
+
+# ---- a product number, and products that eBag no longer has -------------------------------
+
+
+async def test_a_product_number_is_looked_up_and_comes_first(
+    hass: HomeAssistant,
+    client: MagicMock,
+    hass_ws_client: WebSocketGenerator,
+    aioclient_mock: AiohttpClientMocker,
+) -> None:
+    await _with_history(hass, client)
+    aioclient_mock.post(SEARCH_URL, json=_answer())
+
+    result = await _search(hass, hass_ws_client, query="414458", live=True)
+
+    first = result["items"][0]
+    assert (first["product_id"], first["gone"], first["bought_before"]) == (414458, False, False)
+    assert first["name"] == "Хляб Добруджа"
+    client.async_get_product.assert_awaited_with(414458)
+
+
+async def test_a_number_that_is_in_the_history_is_found_without_asking_eBag(
+    hass: HomeAssistant, client: MagicMock, hass_ws_client: WebSocketGenerator
+) -> None:
+    await _with_history(hass, client)
+
+    result = await _search(hass, hass_ws_client, query="4618")
+
+    assert [item["product_id"] for item in result["items"]] == [4618]
+    assert result["items"][0]["gone"] is False
+
+
+async def test_a_product_that_eBag_no_longer_has_is_marked_gone_and_stays_so(
+    hass: HomeAssistant,
+    client: MagicMock,
+    hass_ws_client: WebSocketGenerator,
+    aioclient_mock: AiohttpClientMocker,
+) -> None:
+    await _with_history(hass, client)
+    aioclient_mock.post(SEARCH_URL, json=_answer())
+    client.async_get_product.side_effect = EbagNotFoundError("gone")
+
+    live = await _search(hass, hass_ws_client, query="4618", live=True)
+    later_local = await _search(hass, hass_ws_client, query="4618")
+
+    assert live["items"][0]["gone"] is True
+    assert later_local["items"][0]["gone"] is True  # remembered, from the history alone
+    assert hass.data[DATA_HISTORY].product(4618).gone is True
+
+
+async def test_a_number_eBag_never_had_is_reported_gone_too(
+    hass: HomeAssistant,
+    client: MagicMock,
+    hass_ws_client: WebSocketGenerator,
+    aioclient_mock: AiohttpClientMocker,
+) -> None:
+    await _with_history(hass, client)
+    aioclient_mock.post(SEARCH_URL, json=_answer())
+    client.async_get_product.side_effect = EbagNotFoundError("gone")
+
+    result = await _search(hass, hass_ws_client, query="999999", live=True)
+
+    assert [(i["product_id"], i["gone"]) for i in result["items"]] == [(999999, True)]
+
+
+async def test_a_product_that_is_back_is_no_longer_gone(
+    hass: HomeAssistant,
+    client: MagicMock,
+    hass_ws_client: WebSocketGenerator,
+    aioclient_mock: AiohttpClientMocker,
+) -> None:
+    await _with_history(hass, client)
+    aioclient_mock.post(SEARCH_URL, json=_answer())
+    hass.data[DATA_HISTORY].set_gone(4618, True)
+
+    result = await _search(hass, hass_ws_client, query="4618", live=True)
+
+    assert result["items"][0]["gone"] is False
+    assert hass.data[DATA_HISTORY].product(4618).gone is False
+
+
+async def test_looking_a_product_up_for_adding_says_when_it_is_gone(
+    hass: HomeAssistant, client: MagicMock, hass_ws_client: WebSocketGenerator
+) -> None:
+    entry = make_entry()
+    await _setup(hass, entry)
+    hass.data[DATA_HISTORY].record_order("a", _detail(date(2026, 11, 1)))
+    client.async_get_product.side_effect = EbagNotFoundError("gone")
+
+    reply = await _panel_ws(
+        hass,
+        hass_ws_client,
+        {"type": "ebag/product", "entry_id": entry.entry_id, "product_id": 4618},
+    )
+
+    assert reply["success"] is False
+    assert "no longer on eBag" in reply["error"]["message"]
+    assert hass.data[DATA_HISTORY].product(4618).gone is True

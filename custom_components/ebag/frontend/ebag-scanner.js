@@ -15,6 +15,7 @@ const HINT_AFTER_MS = 8000;
 const DARK_LEVEL = 55; // average brightness (0-255) below which the picture is "dark"
 const QUANTITY_DELAY_MS = 700; // wait for more taps on + and − before sending
 const SWIPE_MIN_PX = 90;
+const SWIPE_START_PX = 8; // how far a finger moves before it is a swipe or a scroll
 // Barcodes are read best when each bar is a few pixels wide: small regions are enlarged
 // to about TARGET_WIDTH pixels (at most 3x), very large ones reduced to MAX_WIDTH.
 const TARGET_WIDTH = 1400;
@@ -78,7 +79,7 @@ const STYLE = `
   .swipe .item { border-top: 0; padding: 8px 0; }
   .swipe-bg { position: absolute; inset: 0; display: flex; align-items: center; justify-content: flex-end;
     padding-right: 24px; background: var(--error-color, #b00020); color: #fff; font-weight: 600; }
-  .swipe-fg { position: relative; background: var(--card-background-color, #fff); touch-action: pan-y;
+  .swipe-fg { position: relative; background: var(--card-background-color, #fff); touch-action: pan-y; -webkit-user-select: none; user-select: none; -webkit-touch-callout: none;
     transition: transform .2s; }
   .swipe-fg.dragging { transition: none; }
   .summary { font-size: 18px; font-weight: 600; margin: 2px 0; }
@@ -1276,7 +1277,11 @@ class EbagScanner extends HTMLElement {
     return card;
   }
 
-  /* Wraps a line so dragging it to the left far enough removes it. */
+  /* Wraps a line so dragging it to the left far enough removes it.
+   *
+   * Touch screens use touch events, which iOS handles reliably (it cancels pointer events
+   * as soon as it decides to scroll, which ended every swipe there); the mouse uses pointer
+   * events. Both feed the same three steps. */
   _swipeRow(content, onRemove) {
     const background = this._el("div", { class: "swipe-bg", textContent: "Remove" });
     const front = this._el("div", { class: "swipe-fg" }, content);
@@ -1286,38 +1291,35 @@ class EbagScanner extends HTMLElement {
     let tracking = false;
     let axis = null;
 
-    front.addEventListener("pointerdown", (ev) => {
-      if (this._working || ev.target.closest?.("input,button")) return;
+    const begin = (target, x, y) => {
+      if (this._working || target?.closest?.("input,button")) return false;
       tracking = true;
       axis = null;
       offset = 0;
-      startX = ev.clientX;
-      startY = ev.clientY;
-    });
-    front.addEventListener("pointermove", (ev) => {
-      if (!tracking) return;
-      const dx = ev.clientX - startX;
-      const dy = ev.clientY - startY;
-      if (axis === null && (Math.abs(dx) > 8 || Math.abs(dy) > 8)) {
+      startX = x;
+      startY = y;
+      return true;
+    };
+    /* Follows the finger; returns true while the drag is a horizontal swipe. */
+    const move = (x, y) => {
+      if (!tracking) return false;
+      const dx = x - startX;
+      const dy = y - startY;
+      if (axis === null && (Math.abs(dx) > SWIPE_START_PX || Math.abs(dy) > SWIPE_START_PX)) {
         axis = Math.abs(dx) > Math.abs(dy) ? "x" : "y";
-        if (axis === "x") {
-          front.classList.add("dragging");
-          front.setPointerCapture?.(ev.pointerId);
-        } else {
-          tracking = false; // a vertical drag is the page scrolling
-        }
+        if (axis === "x") front.classList.add("dragging");
+        else tracking = false; // a vertical drag is the page scrolling
       }
-      if (axis === "x") {
-        offset = Math.min(0, dx);
-        front.style.transform = `translateX(${offset}px)`;
-      }
-    });
+      if (axis !== "x") return false;
+      offset = Math.min(0, dx);
+      front.style.transform = `translateX(${offset}px)`;
+      return true;
+    };
     const finish = () => {
-      if (axis !== "x") {
-        tracking = false;
-        return;
-      }
+      const swiped = axis === "x";
       tracking = false;
+      axis = null;
+      if (!swiped) return;
       front.classList.remove("dragging");
       if (offset < -Math.max(SWIPE_MIN_PX, front.offsetWidth * 0.35)) {
         front.style.transform = "translateX(-110%)";
@@ -1325,10 +1327,30 @@ class EbagScanner extends HTMLElement {
       } else {
         front.style.transform = "";
       }
-      axis = null;
     };
-    front.addEventListener("pointerup", finish);
-    front.addEventListener("pointercancel", finish);
+
+    // Touch.
+    front.addEventListener("touchstart", (ev) => {
+      const touch = ev.touches[0];
+      begin(ev.target, touch.clientX, touch.clientY);
+    }, { passive: true });
+    front.addEventListener("touchmove", (ev) => {
+      const touch = ev.touches[0];
+      // Stop the page from scrolling sideways or bouncing while the line is dragged.
+      if (move(touch.clientX, touch.clientY) && ev.cancelable) ev.preventDefault();
+    }, { passive: false });
+    front.addEventListener("touchend", finish);
+    front.addEventListener("touchcancel", finish);
+
+    // Mouse (touch also sends pointer events; those are left to the touch handlers).
+    front.addEventListener("pointerdown", (ev) => {
+      if (ev.pointerType === "mouse") begin(ev.target, ev.clientX, ev.clientY);
+    });
+    front.addEventListener("pointermove", (ev) => {
+      if (ev.pointerType === "mouse" && move(ev.clientX, ev.clientY)) front.setPointerCapture?.(ev.pointerId);
+    });
+    front.addEventListener("pointerup", (ev) => ev.pointerType === "mouse" && finish());
+    front.addEventListener("pointercancel", (ev) => ev.pointerType === "mouse" && finish());
     return this._el("div", { class: "swipe" }, background, front);
   }
 

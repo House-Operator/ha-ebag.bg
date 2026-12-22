@@ -2,17 +2,23 @@
 
 from __future__ import annotations
 
+from collections import OrderedDict
+from http import HTTPStatus
 from pathlib import Path
 from typing import Any
 
+import aiohttp
 import voluptuous as vol
+from aiohttp import web
 from homeassistant.components import frontend, panel_custom, websocket_api
-from homeassistant.components.http import StaticPathConfig
+from homeassistant.components.http import KEY_HASS, HomeAssistantView, StaticPathConfig
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers import device_registry as dr
+from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.loader import async_get_integration
 
 from .api import EbagError, EbagNotFoundError
+from .api.models import product_image_url
 from .barcodes import DATA_BARCODES, normalize_barcode
 from .cart_view import cart_as_list
 from .const import DOMAIN
@@ -29,11 +35,66 @@ WS_PRODUCT = "ebag/product"
 WS_LOOKUP_BARCODE = "ebag/lookup_barcode"
 
 
+IMAGE_CACHE_SIZE = 256
+MAX_IMAGE_BYTES = 2_000_000
+IMAGE_TIMEOUT = aiohttp.ClientTimeout(total=10)
+
+
+class ProductImageView(HomeAssistantView):
+    """Serves a product picture from eBag, for the panel (which sends its access token).
+
+    Going through Home Assistant means the picture loads whatever content security
+    policy or proxy sits in front of Home Assistant, and each picture is fetched once.
+    """
+
+    url = "/api/ebag/product_image/{product_id}"
+    name = "api:ebag:product_image"
+
+    def __init__(self) -> None:
+        self._cache: OrderedDict[int, tuple[bytes, str]] = OrderedDict()
+
+    async def get(self, request: web.Request, product_id: str) -> web.Response:
+        """Return the picture of a product."""
+        if not (product_id.isascii() and product_id.isdigit()) or len(product_id) > 12:
+            raise web.HTTPNotFound
+        number = int(product_id)
+        if number not in self._cache:
+            self._cache[number] = await self._fetch(request.app[KEY_HASS], number)
+            while len(self._cache) > IMAGE_CACHE_SIZE:
+                self._cache.popitem(last=False)
+        body, content_type = self._cache[number]
+        return web.Response(
+            body=body,
+            content_type=content_type,
+            headers={"Cache-Control": "private, max-age=86400"},
+        )
+
+    @staticmethod
+    async def _fetch(hass: HomeAssistant, product_id: int) -> tuple[bytes, str]:
+        session = async_get_clientsession(hass)
+        try:
+            async with session.get(
+                product_image_url(product_id), timeout=IMAGE_TIMEOUT
+            ) as response:
+                if response.status != HTTPStatus.OK:
+                    raise web.HTTPNotFound
+                content_type = response.content_type
+                if not content_type.startswith("image/"):
+                    raise web.HTTPNotFound
+                body = await response.content.read(MAX_IMAGE_BYTES + 1)
+        except (aiohttp.ClientError, TimeoutError) as err:
+            raise web.HTTPBadGateway from err
+        if len(body) > MAX_IMAGE_BYTES:
+            raise web.HTTPNotFound
+        return body, content_type
+
+
 async def async_setup_frontend(hass: HomeAssistant) -> None:
     """Serve the panel's files and register its websocket command."""
     await hass.http.async_register_static_paths(
         [StaticPathConfig(STATIC_URL, str(FRONTEND_DIR), cache_headers=False)]
     )
+    hass.http.register_view(ProductImageView())
     for command in (_ws_overview, _ws_refresh, _ws_product, _ws_lookup_barcode):
         websocket_api.async_register_command(hass, command)
 

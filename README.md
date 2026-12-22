@@ -70,33 +70,44 @@ mappings are saved in Home Assistant and shared by all eBag accounts.
 *eBag cart* appears in the sidebar and controls an account's cart from the phone or a
 browser:
 
-- **Account and refresh:** choose the eBag account at the top. *Refresh from eBag* fetches
-  the cart from the site right now instead of waiting for the next poll; the cart is also
-  re-read after every change you make there.
-- **Scan:** start the camera, or use *Take photo*, or type a code. A barcode that is
-  mapped opens a sheet with the product (picture, price, availability, how many are
-  already in the cart) and asks *How many?* before adding it. An unknown barcode asks
-  which product it is: pick a line of the cart, or type a product ID (for example
-  `414458`); after mapping it, the same sheet opens.
+- **Account, totals and refresh:** choose the eBag account at the top. It shows the number
+  of items and lines and the cart total (delivery is not included). *Refresh from eBag*
+  fetches the cart from the site right now instead of waiting for the next poll; the cart
+  is also re-read after every change you make there.
+- **Quantities:** each line has −, +, and a quantity field. Taps are collected, so tapping
+  + three times sends one request. Swipe a line to the left to remove all of it; *Undo*
+  puts it back. *Remove* does the same, and *Clear cart* empties the cart.
+- **Scan:** a barcode that is mapped opens a sheet with the product (picture, price,
+  availability, how many are already in the cart) and asks *How many?* before adding it.
+  An unknown barcode asks which product it is: pick a line of the cart, or type a product
+  ID (for example `414458`); after mapping it, the same sheet opens.
 - **Add by product ID:** type an ID, check the product, choose the quantity.
-- **Cart:** every line shows the picture, name, prices, availability and barcode, with
-  −, +, a quantity field, *Remove*, and *Scan code* to map the next scan to that line.
-  *Clear cart* empties the cart.
+- **Pictures** are fetched through Home Assistant, so they show whatever proxy sits in
+  front of it.
 
-Hold the barcode flat inside the white frame, about 15–25 cm from the lens. The panel
-shows the camera resolution and the decoder in use, flashes the frame green when it reads
-a code, and keeps the last code it read on screen. If the live camera does not read a
-code (some phone cameras do not focus well inside web pages), *Take photo* opens the
-phone's own camera and reads the picture instead; it also works without an `https`
-address. Typing a code works too, as does a USB or Bluetooth barcode scanner.
+#### Scanning on a phone
 
-In the Home Assistant app on iOS the first camera start asks for camera access; allow it
-(or later in *Settings → Home Assistant → Camera*). The camera is only available over a
-secure connection, so open Home Assistant through its `https` address (Home Assistant
-Cloud, or your own certificate); on a plain `http://` address the panel says so. iOS has
-no built-in barcode detector for web pages, so the panel bundles the
-[ZXing](https://github.com/zxing-js/library) decoder (Apache-2.0); where the browser has
-a detector (Android Chrome) that is used first.
+- **Home Assistant app:** *Scan with the app* opens the app's own full-screen scanner. It
+  handles the camera permission, focus, guidance and light itself, and the panel opens
+  it again after each item unless you turn *Open the scanner again* off. The panel only
+  offers this when the app reports that it has a scanner.
+- **Camera in the page:** *Start camera* (or *Use the page camera*) shows the camera with a
+  frame to hold the barcode in and a line saying what to do next. Hold the barcode flat
+  inside the frame, 15–25 cm from the lens. The frame flashes green when a code is read,
+  and the camera resolution, decoder and last code read are shown. When the picture is
+  dark the panel says so. *Light on* switches the phone's light on, and a slider zooms,
+  but only where the browser lets web pages do that (Chrome on Android does; browsers on
+  iPhone do not, in which case use the app's scanner or *Take photo*, whose camera has a
+  flash).
+- **Take photo** opens the phone's own camera and reads the picture. It also works without
+  an `https` address.
+- Typing a code works too, as does a USB or Bluetooth barcode scanner.
+
+The page camera is only available over a secure connection, so open Home Assistant through
+its `https` address (Home Assistant Cloud, or your own certificate). iOS has no built-in
+barcode detector for web pages, so the panel bundles the
+[ZXing](https://github.com/zxing-js/library) decoder (Apache-2.0); where the browser has a
+detector (Android Chrome) that is used first.
 
 ### Managing mappings
 

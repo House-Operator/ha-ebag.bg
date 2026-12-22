@@ -95,6 +95,10 @@ const STYLE = `
   .unavailable { color: var(--error-color, #b00020); font-weight: 500; }
   .hint { font-size: 13px; color: var(--secondary-text-color); }
   .sheet { border: 2px solid var(--primary-color); }
+  .tabs { display: flex; gap: 8px; margin: 0 0 12px; }
+  .tabs button { flex: 1; font-weight: 500; }
+  .tabs button.active { background: var(--primary-color); color: var(--text-primary-color, #fff); border: 0; }
+  .item .code { font-family: monospace; }
   input.qty { flex: 0 1 80px; min-width: 60px; text-align: center; }
   button:disabled, input:disabled, select:disabled { opacity: .5; }
 `;
@@ -284,6 +288,9 @@ class EbagScanner extends HTMLElement {
     this._codeDraft = "";
     this._productDraft = "";
     this._status = null; // {text, kind, action?: {label, run}}
+    this._view = "cart"; // "cart" or "barcodes"
+    this._mapDraft = { barcode: "", product: "" }; // the "map a barcode" form
+    this._unknownDrafts = new Map(); // barcode -> product ID typed for it
     this.attachShadow({ mode: "open" });
   }
 
@@ -576,6 +583,10 @@ class EbagScanner extends HTMLElement {
       return;
     }
     const found = await this._ws("ebag/lookup_barcode", { barcode: code });
+    if (this._view === "barcodes") {
+      this._captureCode(found);
+      return;
+    }
     if (found.problem) {
       // Checked on the server before anything is sent to eBag: a wrong check digit means
       // the camera misread the bars.
@@ -590,6 +601,7 @@ class EbagScanner extends HTMLElement {
       return;
     }
     if (!found.mapping) {
+      this._noteUnknown(found.barcode);
       this._unknown = found.barcode;
       this._setStatus(`${code} is not mapped yet. Choose its product below.`, "");
       return;
@@ -597,9 +609,59 @@ class EbagScanner extends HTMLElement {
     await this._openAdd(found.mapping.product_id, { barcode: found.barcode });
   }
 
+  /* On the barcodes page a scan does not touch the cart: it fills in the form. */
+  _captureCode(found) {
+    if (found.problem) {
+      this._beep(false);
+      this._setStatus(
+        found.problem === "check_digit"
+          ? `${found.barcode} was misread (its check digit is wrong). Scan it again.`
+          : `${found.barcode} cannot be used as a barcode.`,
+        "error"
+      );
+      return;
+    }
+    if (found.mapping) {
+      this._setStatus(`${found.barcode} is already mapped to ${found.mapping.name}.`, "");
+      return;
+    }
+    this._noteUnknown(found.barcode);
+    this._mapDraft.barcode = found.barcode;
+    this._setStatus(`Scanned ${found.barcode}. Choose its product to map it.`, "ok");
+  }
+
+  /* Keeps the list of codes waiting to be mapped up to date without asking again. */
+  _noteUnknown(barcode) {
+    const list = (this._overview.unknown ??= []);
+    const known = list.find((item) => item.barcode === barcode);
+    if (known) known.count += 1;
+    else list.unshift({ barcode, seen: new Date().toISOString(), count: 1 });
+  }
+
+  async _forgetUnknown(barcode) {
+    await this._ws("ebag/forget_unknown", { barcode });
+    this._unknownDrafts.delete(barcode);
+    await this._load();
+  }
+
+  async _showView(view) {
+    if (this._view === view) return;
+    this._view = view;
+    this._unknown = null;
+    this._status = null;
+    if (view === "barcodes") {
+      this._render();
+      await this._load(); // codes scanned elsewhere (automations, other devices)
+    } else {
+      this._render();
+    }
+  }
+
   async _map(barcode, productId) {
     const result = await this._call("map_barcode", { barcode, product_id: Number(productId) });
     this._unknown = null;
+    if (this._mapDraft.barcode === result.barcode) this._mapDraft = { barcode: "", product: "" };
+    this._unknownDrafts.delete(result.barcode);
     this._status = { text: `Mapped ${result.barcode} to ${result.name}`, kind: "ok" };
     await this._load();
     return result;
@@ -695,6 +757,7 @@ class EbagScanner extends HTMLElement {
       this._lastSource === "native" &&
       this._native &&
       !this._nativeOpen &&
+      this._view === "cart" &&
       !this._add &&
       !this._unknown &&
       !this._working
@@ -1007,10 +1070,20 @@ class EbagScanner extends HTMLElement {
       else root.append(this._el("div", { class: "status", textContent: "No eBag account is set up. Add one under Settings → Devices & services." }));
       return;
     }
-    root.append(this._headerCard(), ...unavailable);
+    root.append(this._headerCard(), ...unavailable, this._tabs());
     if (this._status) root.append(this._statusBar());
-    if (this._add) root.append(this._addSheet());
-    root.append(this._scanCard(keepVideo), this._productCard(), this._cartCard(), this._mappingsCard());
+    if (this._view === "barcodes") {
+      root.append(
+        this._scanCard(keepVideo),
+        this._mapCard(),
+        this._unknownCard(),
+        this._unmappedItemsCard(),
+        this._mappingsCard()
+      );
+    } else {
+      if (this._add) root.append(this._addSheet());
+      root.append(this._scanCard(keepVideo), this._productCard(), this._cartCard());
+    }
     // Moving a video element in the DOM pauses it.
     keepVideo?.play().catch(() => {});
   }
@@ -1039,6 +1112,18 @@ class EbagScanner extends HTMLElement {
       await this._ws("ebag/retry", { entry_id: entryId });
       await this._load();
     });
+  }
+
+  _tabs() {
+    const waiting = this._overview.unknown?.length ?? 0;
+    const tab = (view, label) => {
+      const button = this._button(label, () => this._showView(view), this._view === view ? "active" : "", true);
+      return button;
+    };
+    return this._el("div", { class: "tabs" },
+      tab("cart", `Cart (${this._account.items.length})`),
+      tab("barcodes", `Barcodes (${this._overview.mappings.length}${waiting ? ` · ${waiting} new` : ""})`)
+    );
   }
 
   _statusBar() {
@@ -1150,7 +1235,9 @@ class EbagScanner extends HTMLElement {
   }
 
   _scanCard(keepVideo) {
-    const card = this._el("div", { class: "card" }, this._el("h2", { textContent: "Scan a barcode" }));
+    const card = this._el("div", { class: "card" }, this._el("h2", {
+      textContent: this._view === "barcodes" ? "Scan a barcode to map it" : "Scan a barcode",
+    }));
     const native = this._native;
 
     if (this._stream) {
@@ -1260,7 +1347,7 @@ class EbagScanner extends HTMLElement {
     input.addEventListener("keydown", (ev) => ev.key === "Enter" && submit());
     card.append(this._el("div", { class: "row" }, input, this._button("Use", submit)));
 
-    if (this._unknown) card.append(this._unknownChooser());
+    if (this._unknown && this._view === "cart") card.append(this._unknownChooser());
     return card;
   }
 
@@ -1273,7 +1360,8 @@ class EbagScanner extends HTMLElement {
     const id = this._el("input", { placeholder: "or a product ID, e.g. 414458", inputMode: "numeric" });
     box.append(
       this._el("div", { class: "row" }, id, this._button("Map", () => id.value && this._mapAndAdd(barcode, id.value), "primary")),
-      this._el("div", { class: "row" }, this._button("Ignore", () => {
+      this._el("div", { class: "hint", textContent: "Not now? It stays on the Barcodes page to be mapped later." }),
+      this._el("div", { class: "row" }, this._button("Map later", () => {
         this._unknown = null;
         this._render();
         this._resumeScanning();
@@ -1422,28 +1510,141 @@ class EbagScanner extends HTMLElement {
         quantity,
         this._button("+", () => this._bumpQuantity(item, 1), "", true),
         this._button("Remove", () => this._remove(item), "danger"),
-        this._button(item.barcode ? "Add code" : "Scan code", () => {
-          this._pendingMap = { product_id: item.product_id, name: item.name };
-          this._unknown = null;
-          this._status = null;
-          this._render();
-          if (this._native) this._openNative();
-          else if (!this._stream) this._startCamera();
-        })
+        this._button(item.barcode ? "Add code" : "Scan code", () => this._scanFor(item))
       )
     );
     return this._el("div", { class: "item" }, this._thumb(item.image_id), info);
   }
 
+  /* "Map a barcode": a barcode (typed, or scanned with the camera above) and a product. */
+  _mapCard() {
+    const draft = this._mapDraft;
+    const barcode = this._el("input", {
+      placeholder: "Barcode",
+      inputMode: "numeric",
+      value: draft.barcode,
+      oninput: (ev) => {
+        draft.barcode = ev.target.value;
+      },
+    });
+    const product = this._el("input", {
+      placeholder: "Product ID, e.g. 414458",
+      inputMode: "numeric",
+      value: draft.product,
+      oninput: (ev) => {
+        draft.product = ev.target.value;
+      },
+    });
+    const submit = () => {
+      const code = draft.barcode.trim();
+      const id = draft.product.trim();
+      if (!code) return this._setStatus("Scan or type a barcode first.", "error");
+      if (!/^\d+$/.test(id)) return this._setStatus("A product ID is a number.", "error");
+      return this._act(() => this._map(code, id));
+    };
+    for (const input of [barcode, product]) input.addEventListener("keydown", (ev) => ev.key === "Enter" && submit());
+    const card = this._el("div", { class: "card" },
+      this._el("h2", { textContent: "Map a barcode" }),
+      this._el("div", { class: "row" }, barcode),
+      this._el("div", { class: "row" }, product, this._cartPicker((id) => {
+        draft.product = String(id);
+        this._render();
+      })),
+      this._el("div", { class: "row" }, this._button("Map", submit, "primary"))
+    );
+    return card;
+  }
+
+  /* A drop-down of the cart's products, to fill in a product ID without typing it. */
+  _cartPicker(onPick) {
+    const items = this._account?.items ?? [];
+    const select = this._el("select", {
+      disabled: this._working || !items.length,
+      onchange: (ev) => ev.target.value && onPick(Number(ev.target.value)),
+    });
+    select.append(this._el("option", { value: "", textContent: "or pick from the cart" }));
+    for (const item of items) select.append(this._el("option", { value: String(item.product_id), textContent: item.name }));
+    return select;
+  }
+
+  /* Codes that were scanned but have no product yet. */
+  _unknownCard() {
+    const unknown = this._overview.unknown ?? [];
+    const card = this._el("div", { class: "card" }, this._el("h2", { textContent: `Waiting to be mapped (${unknown.length})` }));
+    if (!unknown.length) {
+      card.append(this._el("div", { class: "hint", textContent: "Codes that are scanned but not mapped show up here." }));
+    }
+    for (const item of unknown) {
+      const input = this._el("input", {
+        placeholder: "Product ID",
+        inputMode: "numeric",
+        value: this._unknownDrafts.get(item.barcode) ?? "",
+        oninput: (ev) => this._unknownDrafts.set(item.barcode, ev.target.value),
+      });
+      const map = () => {
+        const id = (this._unknownDrafts.get(item.barcode) ?? "").trim();
+        if (!/^\d+$/.test(id)) return this._setStatus("A product ID is a number.", "error");
+        return this._act(() => this._map(item.barcode, id));
+      };
+      input.addEventListener("keydown", (ev) => ev.key === "Enter" && map());
+      const seen = new Date(item.seen);
+      const when = Number.isNaN(seen.getTime()) ? "" : ` · last ${seen.toLocaleString()}`;
+      card.append(this._el("div", { class: "item" },
+        this._el("div", { class: "info" },
+          this._el("div", { class: "name code", textContent: item.barcode }),
+          this._el("div", { class: "meta", textContent: `Scanned ${item.count}×${when}` }),
+          this._el("div", { class: "row" }, input, this._cartPicker((id) => {
+            this._unknownDrafts.set(item.barcode, String(id));
+            this._render();
+          })),
+          this._el("div", { class: "row" },
+            this._button("Map", map, "primary"),
+            this._button("Dismiss", () => this._forgetUnknown(item.barcode), "danger")
+          )
+        )
+      ));
+    }
+    return card;
+  }
+
+  /* Products in the cart that no barcode is mapped to yet: scan one to map it. */
+  _unmappedItemsCard() {
+    const items = (this._account?.items ?? []).filter((item) => !item.barcode);
+    if (!items.length) return this._el("div");
+    const card = this._el("div", { class: "card" }, this._el("h2", { textContent: "Cart items without a barcode" }));
+    for (const item of items) {
+      card.append(this._el("div", { class: "item" },
+        this._thumb(item.image_id),
+        this._el("div", { class: "info" },
+          this._el("div", { class: "name", textContent: item.name }),
+          this._el("div", { class: "meta", textContent: `Product ${item.product_id}` })
+        ),
+        this._button("Scan code", () => this._scanFor(item))
+      ));
+    }
+    return card;
+  }
+
+  /* The next scan maps to this product. */
+  _scanFor(item) {
+    this._pendingMap = { product_id: item.product_id, name: item.name };
+    this._unknown = null;
+    this._status = null;
+    this._render();
+    if (this._native) this._openNative();
+    else if (!this._stream) this._startCamera();
+  }
+
   _mappingsCard() {
-    const card = this._el("div", { class: "card" }, this._el("h2", { textContent: "Mapped barcodes" }));
     const mappings = this._overview.mappings;
+    const card = this._el("div", { class: "card" }, this._el("h2", { textContent: `Mapped barcodes (${mappings.length})` }));
     if (!mappings.length) card.append(this._el("div", { class: "hint", textContent: "Nothing mapped yet." }));
     for (const m of mappings) {
       card.append(this._el("div", { class: "item" },
+        this._thumb(m.image_id ?? null),
         this._el("div", { class: "info" },
           this._el("div", { class: "name", textContent: m.name }),
-          this._el("div", { class: "meta", textContent: `${m.barcode} → product ${m.product_id}` })
+          this._el("div", { class: "meta" }, this._el("span", { class: "code", textContent: m.barcode }), ` → product ${m.product_id}`)
         ),
         this._button("Remove", () => this._unmap(m.barcode), "danger")
       ));

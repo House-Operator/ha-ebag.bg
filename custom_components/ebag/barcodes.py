@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Any
 
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.storage import Store
+from homeassistant.util import dt as dt_util
 from homeassistant.util.hass_dict import HassKey
 
 from .api import EbagClient
@@ -15,6 +17,8 @@ STORAGE_KEY = "ebag.barcodes"
 STORAGE_VERSION = 1
 
 MAX_BARCODE_LENGTH = 256
+# How many unmapped barcodes are remembered for mapping later; the oldest go first.
+MAX_UNKNOWN = 50
 
 DATA_BARCODES: HassKey[BarcodeStore] = HassKey("ebag_barcodes")
 
@@ -101,28 +105,59 @@ class BarcodeMapping:
     barcode: str
     product_id: int
     name: str
+    # The product's picture; None for mappings saved before pictures were kept.
+    image_id: int | None = None
 
     def as_dict(self) -> dict[str, Any]:
         """The mapping as plain data, for storage, events and responses."""
-        return {"barcode": self.barcode, "product_id": self.product_id, "name": self.name}
+        return {
+            "barcode": self.barcode,
+            "product_id": self.product_id,
+            "name": self.name,
+            "image_id": self.image_id,
+        }
+
+
+@dataclass(frozen=True, slots=True)
+class UnknownBarcode:
+    """A scanned code that has no mapping yet, kept so it can be mapped later."""
+
+    barcode: str
+    seen: datetime
+    count: int
+
+    def as_dict(self) -> dict[str, Any]:
+        """The code as plain data, for storage and responses."""
+        return {"barcode": self.barcode, "seen": self.seen.isoformat(), "count": self.count}
 
 
 class BarcodeStore:
-    """Persistent `{barcode: product}` map."""
+    """Persistent `{barcode: product}` map, plus the scanned codes still to be mapped."""
 
     def __init__(self, hass: HomeAssistant) -> None:
         self._store: Store[dict[str, Any]] = Store(hass, STORAGE_VERSION, STORAGE_KEY)
         self._mappings: dict[str, BarcodeMapping] = {}
+        self._unknown: dict[str, UnknownBarcode] = {}
 
     async def async_load(self) -> None:
         """Read the saved mappings."""
         data = await self._store.async_load() or {}
         self._mappings = {
             mapping["barcode"]: BarcodeMapping(
-                mapping["barcode"], mapping["product_id"], mapping["name"]
+                mapping["barcode"],
+                mapping["product_id"],
+                mapping["name"],
+                mapping.get("image_id"),
             )
             for mapping in data.get("mappings", [])
         }
+        self._unknown = {}
+        for item in data.get("unknown", []):
+            seen = dt_util.parse_datetime(item["seen"])
+            if seen is not None and item["barcode"] not in self._mappings:
+                self._unknown[item["barcode"]] = UnknownBarcode(
+                    item["barcode"], seen, item["count"]
+                )
 
     def get(self, barcode: str) -> BarcodeMapping | None:
         """The mapping of a scanned code, if it has one."""
@@ -135,6 +170,30 @@ class BarcodeStore:
     def all(self) -> list[BarcodeMapping]:
         """All mappings, in the order they were added."""
         return list(self._mappings.values())
+
+    def unknown(self) -> list[UnknownBarcode]:
+        """Scanned codes that have no mapping yet, the most recently scanned first."""
+        return sorted(self._unknown.values(), key=lambda item: item.seen, reverse=True)
+
+    async def async_note_unknown(self, barcode: str) -> None:
+        """Remember that a code without a mapping was scanned, so it can be mapped later."""
+        code = normalize_barcode(barcode)
+        if not code or code in self._mappings or barcode_problem(code):
+            return
+        earlier = self._unknown.get(code)
+        self._unknown[code] = UnknownBarcode(
+            code, dt_util.utcnow(), earlier.count + 1 if earlier else 1
+        )
+        for item in self.unknown()[MAX_UNKNOWN:]:
+            del self._unknown[item.barcode]
+        await self._async_save()
+
+    async def async_forget_unknown(self, barcode: str) -> bool:
+        """Drop a code from the list to map; returns whether it was on it."""
+        if self._unknown.pop(normalize_barcode(barcode), None) is None:
+            return False
+        await self._async_save()
+        return True
 
     async def async_map(self, client: EbagClient, barcode: str, product_id: int) -> BarcodeMapping:
         """Map a barcode to a product, replacing any earlier mapping of the barcode.
@@ -158,8 +217,9 @@ class BarcodeStore:
             )
         code = normalize_barcode(barcode)
         product = await client.async_get_product(product_id)
-        mapping = BarcodeMapping(code, product.product_id, product.name)
+        mapping = BarcodeMapping(code, product.product_id, product.name, product.image_id)
         self._mappings[code] = mapping
+        self._unknown.pop(code, None)
         await self._async_save()
         return mapping
 
@@ -171,4 +231,9 @@ class BarcodeStore:
         return mapping
 
     async def _async_save(self) -> None:
-        await self._store.async_save({"mappings": [m.as_dict() for m in self._mappings.values()]})
+        await self._store.async_save(
+            {
+                "mappings": [m.as_dict() for m in self._mappings.values()],
+                "unknown": [item.as_dict() for item in self._unknown.values()],
+            }
+        )

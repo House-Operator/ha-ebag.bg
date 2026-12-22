@@ -28,6 +28,7 @@ from custom_components.ebag.barcodes import (
 from custom_components.ebag.const import DOMAIN, EVENT_UNKNOWN_BARCODE
 from custom_components.ebag.panel import (
     ProductImageView,
+    _ws_forget_unknown,
     _ws_lookup_barcode,
     _ws_overview,
     _ws_product,
@@ -112,7 +113,12 @@ async def test_map_barcode_service(
 
     response = await _map(hass)
 
-    assert response == {"barcode": BARCODE, "product_id": 414458, "name": "Хляб Добруджа"}
+    assert response == {
+        "barcode": BARCODE,
+        "product_id": 414458,
+        "name": "Хляб Добруджа",
+        "image_id": 163422,
+    }
     assert hass.data[DATA_BARCODES].get(BARCODE).product_id == 414458
 
 
@@ -330,7 +336,7 @@ async def test_overview_websocket_command(
     assert account["total_eur"] == "6.76"
     assert [i["product_id"] for i in account["items"]] == [4618, 4108, 575652]
     assert result["mappings"] == [
-        {"barcode": BARCODE, "product_id": 414458, "name": "Хляб Добруджа"}
+        {"barcode": BARCODE, "product_id": 414458, "name": "Хляб Добруджа", "image_id": 163422}
     ]
 
 
@@ -388,7 +394,14 @@ async def test_options_flow_rejects_bad_mappings(
 
 
 async def _panel_ws(hass: HomeAssistant, hass_ws_client: WebSocketGenerator, message: dict) -> dict:
-    for command in (_ws_overview, _ws_retry, _ws_refresh, _ws_product, _ws_lookup_barcode):
+    for command in (
+        _ws_overview,
+        _ws_retry,
+        _ws_refresh,
+        _ws_product,
+        _ws_lookup_barcode,
+        _ws_forget_unknown,
+    ):
         websocket_api.async_register_command(hass, command)
     ws = await hass_ws_client(hass)
     await ws.send_json({"id": 1, **message})
@@ -741,6 +754,116 @@ async def test_options_flow_rejects_a_misread_barcode_without_a_request(
     assert bad["errors"] == {"barcode": "bad_check_digit"}
     assert spaces["errors"] == {"barcode": "invalid_barcode"}
     client.async_get_product.assert_not_awaited()
+
+
+async def test_unknown_scans_are_listed_and_counted(
+    hass: HomeAssistant,
+    client: MagicMock,
+    mock_entry: MockConfigEntry,
+    hass_ws_client: WebSocketGenerator,
+) -> None:
+    await _setup(hass, mock_entry)
+
+    # Looked up by the panel, scanned through the service (an automation, a shortcut).
+    await _panel_ws(
+        hass, hass_ws_client, {"type": "ebag/lookup_barcode", "barcode": "4006381333931"}
+    )
+    await hass.services.async_call(
+        DOMAIN,
+        "scan_barcode",
+        {"barcode": "4006381333931", "device_id": _device_id(hass, mock_entry)},
+        blocking=True,
+        return_response=True,
+    )
+    overview = await _panel_ws(hass, hass_ws_client, {"type": "ebag/overview"})
+
+    (item,) = overview["result"]["unknown"]
+    assert (item["barcode"], item["count"]) == ("4006381333931", 2)
+    assert item["seen"]
+
+
+async def test_misreads_and_mapped_codes_are_not_kept_as_unknown(
+    hass: HomeAssistant,
+    client: MagicMock,
+    mock_entry: MockConfigEntry,
+    hass_ws_client: WebSocketGenerator,
+) -> None:
+    await _setup(hass, mock_entry)
+    await _map(hass)
+
+    await _panel_ws(
+        hass, hass_ws_client, {"type": "ebag/lookup_barcode", "barcode": "3800082900568"}
+    )
+    await _panel_ws(hass, hass_ws_client, {"type": "ebag/lookup_barcode", "barcode": BARCODE})
+
+    assert hass.data[DATA_BARCODES].unknown() == []
+
+
+async def test_mapping_a_code_removes_it_from_the_unknown_list(
+    hass: HomeAssistant, client: MagicMock, hass_storage: dict
+) -> None:
+    store = BarcodeStore(hass)
+    await store.async_note_unknown(BARCODE)
+    assert [u.barcode for u in store.unknown()] == [BARCODE]
+
+    await store.async_map(client, BARCODE, 414458)
+
+    assert store.unknown() == []
+    reloaded = BarcodeStore(hass)
+    await reloaded.async_load()
+    assert reloaded.unknown() == []
+    assert reloaded.get(BARCODE).image_id == 163422
+
+
+async def test_unknown_scans_are_persisted_newest_first_and_capped(
+    hass: HomeAssistant, hass_storage: dict
+) -> None:
+    store = BarcodeStore(hass)
+    for number in range(60):
+        await store.async_note_unknown(f"code-{number}")
+
+    reloaded = BarcodeStore(hass)
+    await reloaded.async_load()
+
+    codes = [u.barcode for u in reloaded.unknown()]
+    assert len(codes) == 50
+    assert codes[0] == "code-59"
+    assert "code-0" not in codes
+
+
+async def test_unknown_code_can_be_dismissed(
+    hass: HomeAssistant,
+    client: MagicMock,
+    mock_entry: MockConfigEntry,
+    hass_ws_client: WebSocketGenerator,
+) -> None:
+    await _setup(hass, mock_entry)
+    await _panel_ws(
+        hass, hass_ws_client, {"type": "ebag/lookup_barcode", "barcode": "4006381333931"}
+    )
+
+    reply = await _panel_ws(
+        hass, hass_ws_client, {"type": "ebag/forget_unknown", "barcode": "4006381333931"}
+    )
+
+    assert reply["success"] is True
+    assert hass.data[DATA_BARCODES].unknown() == []
+
+
+async def test_mappings_saved_before_pictures_were_kept_still_load(
+    hass: HomeAssistant, hass_storage: dict
+) -> None:
+    hass_storage["ebag.barcodes"] = {
+        "version": 1,
+        "key": "ebag.barcodes",
+        "data": {"mappings": [{"barcode": BARCODE, "product_id": 414458, "name": "Хляб"}]},
+    }
+    store = BarcodeStore(hass)
+    await store.async_load()
+
+    mapping = store.get(BARCODE)
+    assert (mapping.product_id, mapping.image_id) == (414458, None)
+    assert store.unknown() == []
 
 
 async def test_panel_address_changes_when_the_script_changes(

@@ -34,6 +34,7 @@ WS_RETRY = "ebag/retry"
 WS_REFRESH = "ebag/refresh"
 WS_PRODUCT = "ebag/product"
 WS_LOOKUP_BARCODE = "ebag/lookup_barcode"
+WS_FORGET_UNKNOWN = "ebag/forget_unknown"
 
 
 IMAGE_CACHE_SIZE = 256
@@ -94,7 +95,14 @@ async def async_setup_frontend(hass: HomeAssistant) -> None:
         [StaticPathConfig(STATIC_URL, str(FRONTEND_DIR), cache_headers=False)]
     )
     hass.http.register_view(ProductImageView())
-    for command in (_ws_overview, _ws_retry, _ws_refresh, _ws_product, _ws_lookup_barcode):
+    for command in (
+        _ws_overview,
+        _ws_retry,
+        _ws_refresh,
+        _ws_product,
+        _ws_lookup_barcode,
+        _ws_forget_unknown,
+    ):
         websocket_api.async_register_command(hass, command)
 
 
@@ -180,9 +188,15 @@ def _ws_overview(
         for entry in entries
         if not hasattr(entry, "runtime_data")
     ]
-    mappings = [m.as_dict() for m in hass.data[DATA_BARCODES].all()]
+    store = hass.data[DATA_BARCODES]
     connection.send_result(
-        msg["id"], {"accounts": accounts, "unavailable": unavailable, "mappings": mappings}
+        msg["id"],
+        {
+            "accounts": accounts,
+            "unavailable": unavailable,
+            "mappings": [m.as_dict() for m in store.all()],
+            "unknown": [item.as_dict() for item in store.unknown()],
+        },
     )
 
 
@@ -262,18 +276,22 @@ async def _ws_product(
 @websocket_api.websocket_command(
     {vol.Required("type"): WS_LOOKUP_BARCODE, vol.Required("barcode"): str}
 )
-@callback
-def _ws_lookup_barcode(
+@websocket_api.async_response
+async def _ws_lookup_barcode(
     hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
 ) -> None:
     """Say which product a scanned code is mapped to, without changing the cart.
 
     A code whose check digit is wrong was misread; `problem` says so and the panel
-    can ask for another scan without any request to eBag.
+    can ask for another scan without any request to eBag. A code without a mapping is
+    remembered as unknown.
     """
     barcode = normalize_barcode(msg["barcode"])
     problem = barcode_problem(msg["barcode"])
     mapping = None if problem else hass.data[DATA_BARCODES].get(barcode)
+    if not problem and mapping is None:
+        # Kept, so the code can be mapped later from the barcodes page.
+        await hass.data[DATA_BARCODES].async_note_unknown(barcode)
     connection.send_result(
         msg["id"],
         {
@@ -282,3 +300,15 @@ def _ws_lookup_barcode(
             "mapping": mapping.as_dict() if mapping else None,
         },
     )
+
+
+@websocket_api.websocket_command(
+    {vol.Required("type"): WS_FORGET_UNKNOWN, vol.Required("barcode"): str}
+)
+@websocket_api.async_response
+async def _ws_forget_unknown(
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
+) -> None:
+    """Drop a scanned code from the list of codes waiting to be mapped."""
+    await hass.data[DATA_BARCODES].async_forget_unknown(msg["barcode"])
+    connection.send_result(msg["id"], None)

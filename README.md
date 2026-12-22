@@ -199,6 +199,12 @@ price always comes from eBag; the history is only what it is compared with.
   This runs in the background after the orders, the most bought products first, and
   continues where it stopped; a product the site no longer has is not asked for again. The
   response of `ebag.import_orders` counts the product pages and pictures too.
+- **Checking a price:** the action `ebag.explain_price` (product ID and delivery date, as
+  shown in the price list) reads the orders of that day again and returns the product's line
+  exactly as the site sent it (quantity, price in lev and in euro, the order's totals) with how
+  the price of one unit was worked out. For an order before 2026 that is the lev price divided
+  by the fixed rate 1.95583 and by the quantity; since 2026 it is the euro price divided by
+  the quantity. Nothing is changed or stored.
 - **Price history chart:** hover a product's picture (a mouse), or tap it (a phone or tablet),
   or press Enter on it, in the cart, the *How many?* sheet, the Barcodes lists. A popover (or,
   after a click or tap, a dialog) shows a line of the price over time. It uses every price

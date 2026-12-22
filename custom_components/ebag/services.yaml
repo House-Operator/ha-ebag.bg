@@ -129,3 +129,18 @@ price_history:
         number:
           min: 1
           mode: box
+
+explain_price:
+  fields:
+    product_id:
+      required: true
+      example: 638729
+      selector:
+        number:
+          min: 1
+          mode: box
+    date:
+      required: true
+      example: "2025-08-23"
+      selector:
+        date:

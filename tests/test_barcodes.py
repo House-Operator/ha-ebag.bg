@@ -12,10 +12,15 @@ from homeassistant.setup import async_setup_component
 from pytest_homeassistant_custom_component.common import MockConfigEntry, async_capture_events
 from pytest_homeassistant_custom_component.typing import WebSocketGenerator
 
-from custom_components.ebag.api import EbagConnectionError
+from custom_components.ebag.api import Cart, EbagConnectionError, EbagNotFoundError
 from custom_components.ebag.barcodes import DATA_BARCODES, BarcodeStore, normalize_barcode
 from custom_components.ebag.const import DOMAIN, EVENT_UNKNOWN_BARCODE
-from custom_components.ebag.panel import _ws_overview
+from custom_components.ebag.panel import (
+    _ws_lookup_barcode,
+    _ws_overview,
+    _ws_product,
+    _ws_refresh,
+)
 
 from .test_init import _device_id, _setup
 
@@ -299,3 +304,128 @@ async def test_options_flow_rejects_bad_mappings(
     assert result["type"] == "form"
     assert result["errors"] == {error_key: error}
     assert hass.data[DATA_BARCODES].all() == []
+
+
+async def _panel_ws(hass: HomeAssistant, hass_ws_client: WebSocketGenerator, message: dict) -> dict:
+    for command in (_ws_overview, _ws_refresh, _ws_product, _ws_lookup_barcode):
+        websocket_api.async_register_command(hass, command)
+    ws = await hass_ws_client(hass)
+    await ws.send_json({"id": 1, **message})
+    return await ws.receive_json()
+
+
+async def test_refresh_fetches_the_cart_from_eBag_now(
+    hass: HomeAssistant,
+    client: MagicMock,
+    mock_entry: MockConfigEntry,
+    hass_ws_client: WebSocketGenerator,
+) -> None:
+    await _setup(hass, mock_entry)
+    fetches = client.async_get_cart.await_count
+    client.async_get_cart.return_value = Cart.from_api({"items": [], "totals_and_savings": {}})
+
+    reply = await _panel_ws(
+        hass, hass_ws_client, {"type": "ebag/refresh", "entry_id": mock_entry.entry_id}
+    )
+
+    assert client.async_get_cart.await_count == fetches + 1
+    assert reply["result"]["items"] == []
+    assert reply["result"]["device_id"] == _device_id(hass, mock_entry)
+
+
+async def test_refresh_reports_a_failed_fetch(
+    hass: HomeAssistant,
+    client: MagicMock,
+    mock_entry: MockConfigEntry,
+    hass_ws_client: WebSocketGenerator,
+) -> None:
+    await _setup(hass, mock_entry)
+    client.async_get_cart.side_effect = EbagConnectionError("down")
+
+    reply = await _panel_ws(
+        hass, hass_ws_client, {"type": "ebag/refresh", "entry_id": mock_entry.entry_id}
+    )
+
+    assert reply["success"] is False
+    assert reply["error"]["code"] == "refresh_failed"
+
+
+async def test_refresh_of_an_unknown_account(
+    hass: HomeAssistant,
+    client: MagicMock,
+    mock_entry: MockConfigEntry,
+    hass_ws_client: WebSocketGenerator,
+) -> None:
+    await _setup(hass, mock_entry)
+
+    reply = await _panel_ws(hass, hass_ws_client, {"type": "ebag/refresh", "entry_id": "nope"})
+
+    assert reply["error"]["code"] == "not_found"
+
+
+async def test_product_lookup(
+    hass: HomeAssistant,
+    client: MagicMock,
+    mock_entry: MockConfigEntry,
+    hass_ws_client: WebSocketGenerator,
+) -> None:
+    await _setup(hass, mock_entry)
+    message = {"type": "ebag/product", "entry_id": mock_entry.entry_id, "product_id": 414458}
+
+    reply = await _panel_ws(hass, hass_ws_client, message)
+
+    assert reply["result"] == {
+        "product_id": 414458,
+        "name": "Хляб Добруджа",
+        "name_en": "Bread Dobrudja",
+        "unit_weight_text": "60 г",
+        "price_eur": "0.79",
+        "available": True,
+        "image_url": "https://ebag.bg/products/images/414458/400/webp",
+    }
+
+
+@pytest.mark.parametrize(
+    ("error", "code"),
+    [(EbagNotFoundError("x"), "not_found"), (EbagConnectionError("down"), "request_failed")],
+)
+async def test_product_lookup_failures(
+    hass: HomeAssistant,
+    client: MagicMock,
+    mock_entry: MockConfigEntry,
+    hass_ws_client: WebSocketGenerator,
+    error: Exception,
+    code: str,
+) -> None:
+    await _setup(hass, mock_entry)
+    client.async_get_product.side_effect = error
+
+    reply = await _panel_ws(
+        hass,
+        hass_ws_client,
+        {"type": "ebag/product", "entry_id": mock_entry.entry_id, "product_id": 1},
+    )
+
+    assert reply["error"]["code"] == code
+
+
+async def test_barcode_lookup_does_not_touch_the_cart(
+    hass: HomeAssistant,
+    client: MagicMock,
+    mock_entry: MockConfigEntry,
+    hass_ws_client: WebSocketGenerator,
+) -> None:
+    await _setup(hass, mock_entry)
+    await _map(hass, barcode="0036000291452")
+
+    known = await _panel_ws(
+        hass, hass_ws_client, {"type": "ebag/lookup_barcode", "barcode": " 036000291452 "}
+    )
+    unknown = await _panel_ws(
+        hass, hass_ws_client, {"type": "ebag/lookup_barcode", "barcode": "999"}
+    )
+
+    assert known["result"]["barcode"] == "0036000291452"
+    assert known["result"]["mapping"]["product_id"] == 414458
+    assert unknown["result"] == {"barcode": "999", "mapping": None}
+    client.async_add_to_cart.assert_not_awaited()

@@ -602,3 +602,31 @@ async def test_panel_overview_reports_the_history(
 
     history = reply["result"]["history"]
     assert (history["orders"], history["products"], history["importing"]) == (1, 4, False)
+
+
+async def test_the_import_stops_at_the_sites_last_page_even_if_count_promised_more(
+    hass: HomeAssistant,
+) -> None:
+    """The list's `count` can include orders it leaves out, which made page 3 a 404."""
+    history = PriceHistory(hass)
+    pages = {
+        1: [_summary("2026-12-10", "45.10")],
+        2: [_summary("2026-11-01", "30.00")],
+    }
+    client = MagicMock()
+    asked: list[int] = []
+
+    async def page(number: int) -> OrderPage:
+        asked.append(number)
+        if number > 2:
+            raise EbagApiError(404)
+        return OrderPage(pages[number], number, 3, has_next=number < 2)
+
+    client.async_get_order_page = AsyncMock(side_effect=page)
+    client.async_get_order_detail = AsyncMock(return_value=_detail())
+
+    result = await async_import_orders(hass, client, history, pause=0)
+
+    assert asked == [1, 2]
+    assert (result.imported, result.failed) == (2, 0)
+    assert history.complete

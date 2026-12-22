@@ -111,6 +111,7 @@ class FakeEbag:
         self.login_count = 0
         self.otp_secret: str | None = None
         self.orders_status = 200
+        self.invalid_page_is_404 = False  # like Django's paginator past the last page
         self.cart_body: str | None = None
         # Sessions signed in without the fetch-metadata headers are only half-trusted.
         self.half_trusted: set[str] = set()
@@ -184,6 +185,8 @@ class FakeEbag:
         if not self.is_signed_in(request):
             return web.json_response({"detail": "no credentials"}, status=403)
         if request.query["page"] != "1":
+            if self.invalid_page_is_404:
+                return web.json_response({"detail": "Invalid page."}, status=404)
             return web.json_response({"count": 3, "results": []})
         return web.json_response(load_fixture("orders.json"))
 

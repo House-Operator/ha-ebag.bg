@@ -140,6 +140,18 @@ class OrderPage:
     orders: list[OrderSummary]
     page: int
     pages: int
+    # What the site's own `next` link says. `pages` is only an estimate from `count`,
+    # which can include orders the list leaves out, so this wins when it is known.
+    has_next: bool | None = None
+
+    @property
+    def is_last(self) -> bool:
+        """Whether there is no page after this one."""
+        if not self.orders:
+            return True
+        if self.has_next is not None:
+            return not self.has_next
+        return self.page >= self.pages
 
 
 @dataclass(frozen=True, slots=True)

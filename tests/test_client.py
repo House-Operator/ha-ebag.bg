@@ -302,3 +302,44 @@ async def test_reads_a_page_of_orders_and_the_products_of_an_order(
     assert detail.lines_total_eur == detail.final_amount_eur
     assert site.detail_requests == [page.orders[0].order_id]
     assert (await client.async_get_order_page(2)).orders == []
+
+
+async def test_a_page_past_the_end_is_an_empty_last_page_not_an_error(
+    fake_ebag, http_session, clock
+) -> None:
+    """Django's paginator answers HTTP 404 for a page after the last one."""
+    site, url = fake_ebag
+    site.invalid_page_is_404 = True
+    client = _client(http_session, url, clock)
+    await client.async_login()
+
+    page = await client.async_get_order_page(2)
+
+    assert page.orders == []
+    assert page.is_last
+
+
+async def test_the_first_page_failing_with_404_is_still_an_error(
+    fake_ebag, http_session, clock
+) -> None:
+    site, url = fake_ebag
+    site.orders_status = 404
+    client = _client(http_session, url, clock)
+    await client.async_login()
+
+    with pytest.raises(EbagApiError):
+        await client.async_get_order_page(1)
+
+
+async def test_the_sites_next_link_decides_which_page_is_last(
+    fake_ebag, http_session, clock
+) -> None:
+    """`count` can include orders the list leaves out, so it only estimates the pages."""
+    _, url = fake_ebag
+    client = _client(http_session, url, clock)
+    await client.async_login()
+
+    page = await client.async_get_order_page(1)
+
+    assert page.has_next is False  # the fixture's `next` is null
+    assert page.is_last

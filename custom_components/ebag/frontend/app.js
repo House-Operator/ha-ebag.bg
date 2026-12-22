@@ -30,6 +30,7 @@ import {
 } from "./lib/constants.js";
 import { Decoder, LIVE_PLANS, PHOTO_PLANS } from "./lib/decoder.js";
 import { formatQuantity, roundQuantity } from "./lib/format.js";
+import { readPriceSize, writePriceSize } from "./lib/price-size.js";
 import { barcodesPage } from "./pages/barcodes.js";
 import { cartCard } from "./pages/cart.js";
 import { overviewPage } from "./pages/overview.js";
@@ -81,6 +82,7 @@ export class EbagApp extends HTMLElement {
     this._status = null; // {text, kind, action?: {label, run}}
     this._cartUi = { ...DEFAULT_VIEW }; // search, sort and filter of the cart page
     this._prices = null; // the product whose price history is open: {productId, name, pinned, rect}
+    this._priceSize = readPriceSize(); // {w, h} the person gave the price history, or null
     this._priceCache = new Map(); // product id -> {status, points, error, at}
     this._priceOff = null; // removes the listeners that close an open price history
     this._finders = {}; // product searches by name ("cart", "map"): text, results, answer in flight
@@ -697,6 +699,13 @@ export class EbagApp extends HTMLElement {
     if (pinned) this.shadowRoot.getElementById("ebag-price-close")?.focus();
   }
 
+  /* Remembers the size the person gave the price history (not drawn again: it is already that size). */
+  _setPriceSize(size, { render = false } = {}) {
+    this._priceSize = size;
+    writePriceSize(size);
+    if (render) this._render();
+  }
+
   _closePrices() {
     const open = this._prices;
     if (!open) return;
@@ -732,6 +741,7 @@ export class EbagApp extends HTMLElement {
   }
 
   _removePriceListeners() {
+    this._priceWatcher?.disconnect();
     this._priceOff?.();
     this._priceOff = null;
   }

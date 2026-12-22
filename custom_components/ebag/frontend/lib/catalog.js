@@ -1,3 +1,5 @@
+import { formatMoney } from "./format.js";
+
 /* Text for the list of products bought before. Pure functions; nothing here is invented:
  * a missing figure is left out, not guessed. */
 
@@ -26,7 +28,7 @@ export function productMeta(item) {
     item.in_order ? `in this order: ${item.in_order}` : null,
     times,
     item.last_ordered ? `last on ${item.last_ordered}` : null,
-    paid ? `paid ${paid.price} EUR` : null,
+    paid ? `paid ${formatMoney(paid.price)} EUR` : null,
   ]
     .filter(Boolean)
     .join(" · ");
@@ -35,7 +37,7 @@ export function productMeta(item) {
 /* Prices over time, oldest first, as short lines such as "2026-11-01 · 1.79 EUR". */
 export function priceLines(item) {
   return (item.recent_prices ?? []).map(
-    (point) => `${point.d} · ${point.p} EUR${point.s === "seen" ? " (seen in the cart)" : ""}`
+    (point) => `${point.d} · ${formatMoney(point.p)} EUR${point.s === "seen" ? " (seen in the cart)" : ""}`
   );
 }
 

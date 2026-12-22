@@ -200,8 +200,20 @@ price always comes from eBag; the history is only what it is compared with.
   new prices compare.
 - **What is kept**, in Home Assistant's storage (`.storage/ebag.history`): for each product
   its name, picture, how often and how much of it you bought, and the first and last order;
-  and the price of one unit in each order (a line's price divided by its quantity, which also
-  works for weighed products), plus the price each cart showed when it changed.
+  and the price of one unit in each order, plus the price each cart showed when it changed.
+- **The price of one unit:** the site sends what a line cost in total and how much of the
+  product it was (for fruit and vegetables the weight picked, such as 0.954 kg). The unit
+  price is the line's price in the currency it was paid in (lev before 2026, euro since)
+  divided by the quantity **and rounded to the cent**, as the shop's price per kg is a
+  price in cents. Lev prices are then converted to euro at the fixed rate 1.95583. Without
+  that rounding the same shop price comes out a little different on every weight (bananas at
+  2.79 лв would be 1.4265, 1.4274, 1.4282 EUR) and tiny differences make the chart go up and
+  down. Very small weights stay inexact (0.3 kg at 2.79 лв is paid as 0.84 лв), as the site
+  rounds the line itself. Prices are shown with two decimals.
+- **After an update that changes how prices are worked out,** every order is read again once
+  (in the background, one order at a time, like the first import) and its prices replace the
+  ones saved from it, so the history is corrected without deleting anything. Until an order
+  has been read again its old prices stay.
 - **One entry per product:** a product bought in many orders is kept once (keyed by its
   product ID), with how many orders it was in and the price of every one. Each product's page
   is read once too, for its description (ingredients, storage) and category, and its picture
@@ -222,7 +234,9 @@ price always comes from eBag; the history is only what it is compared with.
   is **red where the price rose** and **green where it fell**; rises and falls also have their
   own shapes (▲ ▼) and words, so colour is not the only sign. Move the pointer or finger
   along the line, or use the arrow keys, to read each price; *All prices as a list* has them
-  all with the change from the one before.
+  all with the change from the one before. The dialog can be made **larger with the mouse**
+  (drag its bottom-right corner) or with the *Bigger* / *Smaller* button, which is also the way
+  on a phone or tablet; the size is kept in the browser for the next time.
 - **Mapping what you bought:** the panel's *Barcodes* page lists these products, each once,
   without a barcode first, with search (name, product ID, barcode), the prices paid and the
   description. Type a barcode or tap *Scan code* for a product to map it; nothing is mapped

@@ -22,6 +22,12 @@ const ITEM = {
   ],
 };
 
+test("prices are shown with two decimals, as the shop shows them", () => {
+  const item = { ...ITEM, recent_prices: [{ d: "2026-12-10", p: "2.9923", s: "order" }, { d: "2026-12-11", p: "1.5", s: "seen" }] };
+  assert.match(productMeta(item), /paid 2\.99 EUR$/);
+  assert.deepEqual(priceLines(item), ["2026-12-10 · 2.99 EUR", "2026-12-11 · 1.50 EUR (seen in the cart)"]);
+});
+
 test("the last price is the last one paid in an order, not one seen in the cart", () => {
   assert.deepEqual(lastPaid(ITEM), { price: "1.79", day: "2026-12-10" });
   assert.equal(lastPaid({ recent_prices: [{ d: "2026-12-22", p: "1.89", s: "seen" }] }), null);

@@ -32,6 +32,9 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
 
 async def async_setup_entry(hass: HomeAssistant, entry: EbagConfigEntry) -> bool:
     """Set up eBag from a config entry."""
+    # The sidebar entry must not depend on eBag being reachable: it is also where the
+    # user sees that an account is waiting to retry, and can ask for a retry.
+    await async_register_panel(hass)
     # The session cookie lives in the client session's cookie jar, so every
     # account needs a session of its own.
     session = async_create_clientsession(hass, cookie_jar=CookieJar())
@@ -50,7 +53,6 @@ async def async_setup_entry(hass: HomeAssistant, entry: EbagConfigEntry) -> bool
 
     entry.runtime_data = coordinator
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
-    await async_register_panel(hass)
 
     # A renewed session cookie is written to entry.data, which also notifies
     # update listeners. Only reload when the options changed.
@@ -76,10 +78,12 @@ async def async_migrate_entry(hass: HomeAssistant, entry: EbagConfigEntry) -> bo
 
 async def async_unload_entry(hass: HomeAssistant, entry: EbagConfigEntry) -> bool:
     """Unload a config entry."""
-    unloaded = await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
-    if unloaded and not any(
-        other.entry_id != entry.entry_id and hasattr(other, "runtime_data")
-        for other in hass.config_entries.async_entries(DOMAIN)
+    return await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
+
+
+async def async_remove_entry(hass: HomeAssistant, entry: EbagConfigEntry) -> None:
+    """Take the sidebar entry away with the last account."""
+    if not any(
+        other.entry_id != entry.entry_id for other in hass.config_entries.async_entries(DOMAIN)
     ):
         async_remove_panel(hass)
-    return unloaded

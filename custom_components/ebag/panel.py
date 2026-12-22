@@ -30,6 +30,7 @@ STATIC_URL = "/ebag_static"
 FRONTEND_DIR = Path(__file__).parent / "frontend"
 
 WS_OVERVIEW = "ebag/overview"
+WS_RETRY = "ebag/retry"
 WS_REFRESH = "ebag/refresh"
 WS_PRODUCT = "ebag/product"
 WS_LOOKUP_BARCODE = "ebag/lookup_barcode"
@@ -93,7 +94,7 @@ async def async_setup_frontend(hass: HomeAssistant) -> None:
         [StaticPathConfig(STATIC_URL, str(FRONTEND_DIR), cache_headers=False)]
     )
     hass.http.register_view(ProductImageView())
-    for command in (_ws_overview, _ws_refresh, _ws_product, _ws_lookup_barcode):
+    for command in (_ws_overview, _ws_retry, _ws_refresh, _ws_product, _ws_lookup_barcode):
         websocket_api.async_register_command(hass, command)
 
 
@@ -148,14 +149,41 @@ def _loaded_entry(hass: HomeAssistant, entry_id: str) -> EbagConfigEntry | None:
 def _ws_overview(
     hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
 ) -> None:
-    """Send the loaded accounts with their carts, and all barcode mappings."""
-    accounts = [
-        _account_view(hass, entry)
-        for entry in hass.config_entries.async_entries(DOMAIN)
-        if hasattr(entry, "runtime_data")
+    """Send the loaded accounts with their carts, and all barcode mappings.
+
+    Accounts that are not loaded (eBag unreachable, waiting to retry, needing a new
+    password) come as `unavailable` with the reason, so the panel can say so.
+    """
+    entries = hass.config_entries.async_entries(DOMAIN)
+    accounts = [_account_view(hass, entry) for entry in entries if hasattr(entry, "runtime_data")]
+    unavailable = [
+        {
+            "entry_id": entry.entry_id,
+            "title": entry.title,
+            "state": entry.state.value,
+            "reason": entry.reason,
+        }
+        for entry in entries
+        if not hasattr(entry, "runtime_data")
     ]
     mappings = [m.as_dict() for m in hass.data[DATA_BARCODES].all()]
-    connection.send_result(msg["id"], {"accounts": accounts, "mappings": mappings})
+    connection.send_result(
+        msg["id"], {"accounts": accounts, "unavailable": unavailable, "mappings": mappings}
+    )
+
+
+@websocket_api.websocket_command({vol.Required("type"): WS_RETRY, vol.Required("entry_id"): str})
+@websocket_api.async_response
+async def _ws_retry(
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
+) -> None:
+    """Set an account up again now instead of waiting for the next automatic retry."""
+    entry = hass.config_entries.async_get_entry(msg["entry_id"])
+    if entry is None or entry.domain != DOMAIN:
+        connection.send_error(msg["id"], websocket_api.ERR_NOT_FOUND, "No such eBag account")
+        return
+    await hass.config_entries.async_reload(entry.entry_id)
+    connection.send_result(msg["id"], None)
 
 
 @websocket_api.websocket_command({vol.Required("type"): WS_REFRESH, vol.Required("entry_id"): str})

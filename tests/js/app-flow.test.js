@@ -704,3 +704,167 @@ test("an unknown barcode can be mapped to a product found by name, and still ask
   assert.equal(app._flow.state, "awaiting_confirmation");
   assert.equal(adds().length, 0);
 });
+
+// ---- the price history of a product ---------------------------------------------------
+
+const PRICE_ITEM = {
+  product_id: 4618, name: "Салата", name_en: null, quantity: 2, unit_price_eur: "1.79", line_total_eur: "3.58",
+  image_id: null, available: true, barcode: null, barcodes: [], unit_weight_text: null, price_trend: null,
+};
+const PRICE_POINTS = [
+  { d: "2026-01-20", p: "10.00", s: "order" },
+  { d: "2026-02-20", p: "12.33", s: "order" },
+  { d: "2026-03-20", p: "11.00", s: "seen" },
+];
+
+async function mountPrices(extra = {}) {
+  const account = { ...ACCOUNT, items: [PRICE_ITEM] };
+  const mounted = await mount({
+    "ebag/overview": { accounts: [account], unavailable: [], mappings: [], unknown: [], history: null, assets_version: "v" },
+    "ebag/price_history": (m) => ({ product_id: m.product_id, name: "Салата", points: PRICE_POINTS }),
+    ...extra,
+  });
+  await mounted.app._showView("cart");
+  await later(10);
+  return { ...mounted, thumb: () => mounted.app.shadowRoot.querySelector(".cart-list .thumb.has-prices") };
+}
+
+const pricesAsked = (calls) => calls.filter((c) => c.type === "ebag/price_history");
+const popover = (app) => app.shadowRoot.querySelector(".price-pop");
+
+test("every product picture in the cart opens its price history", async () => {
+  const { thumb } = await mountPrices();
+  assert.ok(thumb(), "the picture is the way in");
+  assert.equal(thumb().getAttribute("role"), "button");
+  assert.match(thumb().getAttribute("aria-label"), /Price history of Салата/);
+  assert.equal(thumb().tabIndex, 0, "it can be reached with the keyboard");
+});
+
+test("a tap on the picture opens the history in a dialog with the prices as a list", async () => {
+  const { app, thumb, calls } = await mountPrices();
+  thumb().click();
+  await later(30);
+  assert.equal(popover(app).getAttribute("role"), "dialog");
+  assert.ok(popover(app).classList.contains("pinned"));
+  assert.deepEqual(pricesAsked(calls).map((c) => c.product_id), [4618]);
+  const rows = [...popover(app).querySelectorAll(".price-table tbody tr")].map((tr) => tr.textContent);
+  assert.equal(rows.length, 3);
+  assert.match(rows[0], /2026-03-20.*11\.00 EUR.*cheaper.*seen at eBag/, "newest first, with the direction in words");
+  assert.match(rows[1], /2026-02-20.*12\.33 EUR.*dearer.*paid in an order/);
+  assert.match(popover(app).textContent, /Cheaper than before/, "a legend");
+});
+
+test("the line is drawn in a colour class per direction and the markers differ in shape", async () => {
+  const { app, thumb } = await mountPrices();
+  thumb().click();
+  await later(30);
+  const segments = [...popover(app).querySelectorAll(".seg")].map((s) => s.getAttribute("class"));
+  assert.deepEqual(segments, ["seg higher", "seg lower"]);
+  const shapes = [...popover(app).querySelectorAll(".mark")].map((m) => `${m.tagName}:${m.getAttribute("class")}`);
+  assert.ok(shapes.some((s) => s.startsWith("path:mark higher")), "a rise is a triangle");
+  assert.ok(shapes.some((s) => s.startsWith("path:mark lower")), "a fall is another triangle");
+  assert.ok(shapes.some((s) => s.startsWith("circle:")), "the first price is a dot");
+});
+
+test("moving along the chart, or the arrow keys, read out another price", async () => {
+  const { app, thumb } = await mountPrices();
+  thumb().click();
+  await later(30);
+  const readout = () => popover(app).querySelector(".price-readout").textContent;
+  assert.match(readout(), /2026-03-20/, "the newest price to begin with");
+  const wrap = popover(app).querySelector(".price-plot-wrap");
+  wrap.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key: "ArrowLeft", bubbles: true, cancelable: true }));
+  assert.match(readout(), /2026-02-20 · 12\.33 EUR · ▲ 2\.33 EUR dearer/);
+  wrap.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key: "Home", bubbles: true, cancelable: true }));
+  assert.match(readout(), /2026-01-20 · 10\.00 EUR · First price known/);
+});
+
+test("Close and Escape close it, and neither touches the cart", async () => {
+  const { app, thumb, adds } = await mountPrices();
+  thumb().click();
+  await later(30);
+  app.shadowRoot.getElementById("ebag-price-close").click();
+  await later(10);
+  assert.equal(popover(app), null);
+  thumb().click();
+  await later(30);
+  document.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+  await later(10);
+  assert.equal(popover(app), null);
+  assert.equal(adds().length, 0);
+});
+
+test("pressing Enter on the picture opens it for a keyboard user", async () => {
+  const { app, thumb } = await mountPrices();
+  thumb().dispatchEvent(new dom.window.KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+  await later(30);
+  assert.ok(popover(app));
+  assert.equal(app.shadowRoot.activeElement?.id, "ebag-price-close", "focus moves into the dialog");
+});
+
+test("a mouse over the picture shows a popover after a short wait; a finger does not", async () => {
+  const { app, thumb } = await mountPrices();
+  const enter = (type) => {
+    const event = new dom.window.Event("pointerenter", { bubbles: false });
+    Object.defineProperty(event, "pointerType", { value: type });
+    thumb().dispatchEvent(event);
+  };
+  enter("touch");
+  await later(400);
+  assert.equal(popover(app), null, "a touch screen has no hover: it taps");
+  enter("mouse");
+  await later(100);
+  assert.equal(popover(app), null, "not at once, so passing over a picture shows nothing");
+  await later(300);
+  assert.ok(popover(app).classList.contains("hover"));
+  // Moving away from the picture and the popover closes it.
+  document.body.dispatchEvent(new dom.window.Event("pointermove", { bubbles: true, composed: true }));
+  await later(10);
+  assert.equal(popover(app), null);
+});
+
+test("the prices are read once for a while, however often the picture is opened", async () => {
+  const { app, thumb, calls } = await mountPrices();
+  thumb().click();
+  await later(30);
+  app._closePrices();
+  thumb().click();
+  await later(30);
+  assert.equal(pricesAsked(calls).length, 1);
+});
+
+test("a product with no prices says so, and one price is shown without a chart", async () => {
+  const none = await mountPrices({ "ebag/price_history": () => ({ product_id: 4618, name: null, points: [] }) });
+  none.thumb().click();
+  await later(30);
+  assert.match(popover(none.app).textContent, /No price is known/);
+  assert.equal(popover(none.app).querySelector(".price-plot"), null);
+  const one = await mountPrices({ "ebag/price_history": () => ({ product_id: 4618, name: null, points: [PRICE_POINTS[0]] }) });
+  one.thumb().click();
+  await later(30);
+  assert.match(popover(one.app).textContent, /Only one price is known/);
+});
+
+test("a failed read is shown with a way to try again", async () => {
+  let fail = true;
+  const { app, thumb, calls } = await mountPrices({
+    "ebag/price_history": () => (fail ? Promise.reject(new Error("boom")) : { product_id: 4618, name: null, points: PRICE_POINTS }),
+  });
+  thumb().click();
+  await later(30);
+  assert.match(popover(app).textContent, /The prices could not be loaded: boom/);
+  fail = false;
+  [...popover(app).querySelectorAll("button")].find((b) => b.textContent === "Try again").click();
+  await later(30);
+  assert.equal(pricesAsked(calls).length, 2);
+  assert.ok(popover(app).querySelector(".price-plot"));
+});
+
+test("a product found by a search also opens its price history from its picture", async () => {
+  const { app } = await mount(searching());
+  await app._showView("cart");
+  await typeInto(app, "ebag-cart-search", "банани");
+  const thumb = app.shadowRoot.querySelector(".find .thumb.has-prices");
+  assert.ok(thumb);
+  assert.match(thumb.getAttribute("aria-label"), /Price history of Банани/);
+});

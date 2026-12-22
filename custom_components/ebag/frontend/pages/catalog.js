@@ -50,7 +50,7 @@ function productRow(app, item) {
       app._button("Scan code", () => app._scanFor({ product_id: item.product_id, name: item.name }, "barcodes"))
     )
   );
-  return el("div", { class: "item" }, app._thumb(item.image_id), info);
+  return el("div", { class: "item" }, app._thumb(item.image_id, { productId: item.product_id, name: item.name }), info);
 }
 
 /* Fills the list from what was loaded. Called again as results arrive, without rebuilding

@@ -47,6 +47,7 @@ WS_KNOWN_PRODUCTS = "ebag/known_products"
 WS_MAP_BARCODE = "ebag/map_barcode"
 WS_EDIT_MAPPING = "ebag/edit_mapping"
 WS_SEARCH_PRODUCTS = "ebag/search_products"
+WS_PRICE_HISTORY = "ebag/price_history"
 
 
 _LOGGER = logging.getLogger(__name__)
@@ -132,6 +133,7 @@ async def async_setup_frontend(hass: HomeAssistant) -> None:
         _ws_map_barcode,
         _ws_edit_mapping,
         _ws_search_products,
+        _ws_price_history,
     ):
         websocket_api.async_register_command(hass, command)
 
@@ -491,6 +493,36 @@ async def _ws_search_products(
             "bought": len(bought),
             "live": msg["live"] and len(query) >= MIN_LIVE_QUERY,
             "live_error": live_error,
+        },
+    )
+
+
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): WS_PRICE_HISTORY,
+        vol.Required("product_id"): vol.All(int, vol.Range(min=1)),
+    }
+)
+@callback
+def _ws_price_history(
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
+) -> None:
+    """The prices known for one product over time, oldest first.
+
+    The history is shared by every eBag account: a price paid in any account's order, or
+    seen at eBag, is a point. A product with no history gets an empty list, not an error.
+    """
+    history = hass.data.get(DATA_HISTORY)
+    if history is None:
+        connection.send_error(msg["id"], "not_ready", "The order history is not loaded yet.")
+        return
+    known = history.product(msg["product_id"])
+    connection.send_result(
+        msg["id"],
+        {
+            "product_id": msg["product_id"],
+            "name": known.name if known else None,
+            "points": [point.as_dict() for point in history.points(msg["product_id"])],
         },
     )
 

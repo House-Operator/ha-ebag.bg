@@ -15,7 +15,7 @@ function resultRow(app, item, actionLabel, onPick) {
   const button = app._button(actionLabel, () => onPick(item), "", true);
   button.setAttribute("aria-label", `${actionLabel}: ${item.name}`);
   info.append(el("div", { class: "row" }, button));
-  return el("div", { class: "item" }, app._thumb(item.image_id), info);
+  return el("div", { class: "item" }, app._thumb(item.image_id, { productId: item.product_id, name: item.name }), info);
 }
 
 /* `name` is which search this is ("cart" or "map"): each keeps its own text and results. */

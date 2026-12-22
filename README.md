@@ -23,7 +23,7 @@ sign-in session and its own set of entities.
 | Latest order date | Shipping date of the most recent order |
 | Latest order delivery slot | Delivery slot of that order, e.g. `от 13:00 до 14:00` |
 | Latest order total | Amount of that order in EUR |
-| Cart items | Number of lines in the cart. The `items` attribute lists each line: product ID, name, quantity, unit price, line total and availability |
+| Cart items | Number of lines in the cart. The `items` attribute lists each line: product ID, name (Bulgarian and English), weight, quantity, unit price, line total, availability, picture URL and the mapped barcode(s) |
 | Cart total | Cart total in EUR |
 | Delivery subscription (binary sensor) | On while a delivery subscription is active |
 | Unseen notifications | Unread notifications (diagnostic) |
@@ -58,6 +58,48 @@ data:
 Adding was checked against a capture of the website. Changing a quantity, removing and
 clearing use the requests found in the website's code and have not been run against the
 live site.
+
+## Barcode scanning
+
+Scan the barcode of a product with your phone to add it to the cart. eBag's data has no
+barcodes, so you tell the integration once which product each barcode stands for; the
+mappings are saved in Home Assistant and shared by all eBag accounts.
+
+### The scanner panel
+
+*eBag scanner* appears in the sidebar. Start the camera and scan:
+
+- a barcode that is already mapped is added to the cart of the chosen account;
+- an unknown barcode asks which product it is: pick a line of the cart, or type a
+  product ID (for example `414458`). The cart list shows which lines have no barcode yet;
+  *Scan code* on a line maps the next scan to that product.
+
+Typing a code works too, as does a USB or Bluetooth barcode scanner.
+
+In the Home Assistant app on iOS the first start asks for camera access; allow it
+(or later in *Settings → Home Assistant → Camera*). The camera is only available over a
+secure connection, so open Home Assistant through its `https` address (Home Assistant
+Cloud, or your own certificate); on a plain `http://` address the panel shows a message
+instead. iOS has no built-in barcode detector for web pages, so the panel bundles the
+[ZXing](https://github.com/zxing-js/library) decoder (Apache-2.0); where the browser has
+a detector (Android Chrome) that is used.
+
+### Managing mappings
+
+*Settings → Devices & services → eBag → Configure* offers *Map a barcode to a product*
+(pick a cart line or type a product ID), and *Remove mapped barcodes*. The page also lists
+what is mapped. The same can be done with actions:
+
+| Action | Fields |
+| --- | --- |
+| `ebag.map_barcode` | `barcode`, `product_id` (checked against the site; returns the product name) |
+| `ebag.unmap_barcode` | `barcode` |
+| `ebag.scan_barcode` | account (device), `barcode`, `quantity` (default 1): adds the mapped product to the cart |
+
+`ebag.scan_barcode` returns `status: added` or `status: unknown`. For an unknown barcode
+it also fires the `ebag_unknown_barcode` event (`barcode`, `entry_ids`), so an automation
+can notify you. A 12-digit UPC-A code and the same code as 13-digit EAN-13 are treated as
+one barcode.
 
 ## Installation
 

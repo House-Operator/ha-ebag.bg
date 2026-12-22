@@ -10,8 +10,10 @@ from homeassistant.helpers.aiohttp_client import async_create_clientsession
 from homeassistant.helpers.typing import ConfigType
 
 from .api import Credentials, EbagClient
+from .barcodes import DATA_BARCODES, BarcodeStore
 from .const import CONF_OTP_SECRET, CONF_SESSION_ID, DOMAIN, PLATFORMS
 from .coordinator import EbagConfigEntry, EbagDataUpdateCoordinator
+from .panel import async_register_panel, async_remove_panel, async_setup_frontend
 from .services import async_register_services
 from .session_store import ConfigEntrySessionStore
 
@@ -19,8 +21,12 @@ CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
 
 
 async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
-    """Register the cart services once for all accounts."""
+    """Set up what is shared by all accounts: services, barcode mappings, the panel files."""
+    barcodes = BarcodeStore(hass)
+    await barcodes.async_load()
+    hass.data[DATA_BARCODES] = barcodes
     async_register_services(hass)
+    await async_setup_frontend(hass)
     return True
 
 
@@ -44,6 +50,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: EbagConfigEntry) -> bool
 
     entry.runtime_data = coordinator
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+    await async_register_panel(hass)
 
     # A renewed session cookie is written to entry.data, which also notifies
     # update listeners. Only reload when the options changed.
@@ -69,4 +76,10 @@ async def async_migrate_entry(hass: HomeAssistant, entry: EbagConfigEntry) -> bo
 
 async def async_unload_entry(hass: HomeAssistant, entry: EbagConfigEntry) -> bool:
     """Unload a config entry."""
-    return await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
+    unloaded = await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
+    if unloaded and not any(
+        other.entry_id != entry.entry_id and hasattr(other, "runtime_data")
+        for other in hass.config_entries.async_entries(DOMAIN)
+    ):
+        async_remove_panel(hass)
+    return unloaded

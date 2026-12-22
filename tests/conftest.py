@@ -13,9 +13,18 @@ import aiohttp
 import pytest
 from aiohttp import web
 from homeassistant.const import CONF_EMAIL, CONF_PASSWORD
+from homeassistant.core import HomeAssistant
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
-from custom_components.ebag.api import Cart, OrderSummary, Profile, generate_totp
+from custom_components.ebag.api import (
+    Cart,
+    EbagNotFoundError,
+    OrderSummary,
+    Product,
+    Profile,
+    generate_totp,
+)
+from custom_components.ebag.barcodes import DATA_BARCODES, BarcodeStore
 from custom_components.ebag.const import (
     CONF_OTP_SECRET,
     CONF_SCAN_INTERVAL,
@@ -39,6 +48,41 @@ def load_fixture(name: str) -> Any:
 @pytest.fixture(autouse=True)
 def _enable_custom_integrations(enable_custom_integrations: None) -> None:
     """Let Home Assistant load the integration under test."""
+
+
+@pytest.fixture(autouse=True)
+def mock_frontend(hass: HomeAssistant) -> Iterator[dict[str, MagicMock]]:
+    """Stand in for the HTTP and frontend components, which are not installed for tests."""
+    hass.config.components |= {"frontend", "panel_custom"}
+    with (
+        patch("custom_components.ebag.async_setup_frontend", new_callable=AsyncMock) as setup,
+        patch("custom_components.ebag.async_register_panel", new_callable=AsyncMock) as register,
+        patch("custom_components.ebag.async_remove_panel") as remove,
+    ):
+        yield {"setup": setup, "register": register, "remove": remove}
+
+
+@pytest.fixture(autouse=True)
+def barcode_store(hass: HomeAssistant) -> BarcodeStore:
+    """The barcode store that `async_setup` would create, for tests that skip it."""
+    hass.data[DATA_BARCODES] = store = BarcodeStore(hass)
+    return store
+
+
+PRODUCTS = {
+    414458: {
+        "id": 414458,
+        "name": "Хляб Добруджа",
+        "name_en": "Bread Dobrudja",
+        "unit_weight_text": "60 г",
+        "current_price_eur": "0.79",
+        "is_available": True,
+        "main_image_id": "163422",
+        "image_count": 1,
+    },
+    4618: {"id": 4618, "name": "Салата Кенар Руска с Шунка", "main_image_id": "163422"},
+    7: {"id": 7, "name": "Out of stock", "is_available": False},
+}
 
 
 class FakeEbag:
@@ -75,9 +119,16 @@ class FakeEbag:
         app.router.add_get("/user/json", self._user)
         app.router.add_get("/orders/list/json", self._orders)
         app.router.add_get("/cart/json", self._cart)
+        app.router.add_get("/products/{product_id}/json", self._product)
         for action in ("add", "update", "remove", "clear"):
             app.router.add_post(f"/cart/{action}", self._change_cart)
         return app
+
+    async def _product(self, request: web.Request) -> web.Response:
+        product = PRODUCTS.get(int(request.match_info["product_id"]))
+        if product is None:
+            return web.json_response({"detail": "Not found."}, status=404)
+        return web.json_response(product)
 
     async def _home(self, request: web.Request) -> web.Response:
         response = web.Response(text="<html></html>", content_type="text/html")
@@ -224,6 +275,13 @@ def make_client_mock() -> MagicMock:
     )
     instance.async_get_cart = AsyncMock(
         return_value=Cart.from_api(load_fixture("cart_filled.json"))
+    )
+    instance.async_get_product = AsyncMock(
+        side_effect=lambda product_id: (
+            Product.from_api(PRODUCTS[product_id])
+            if product_id in PRODUCTS
+            else (_ for _ in ()).throw(EbagNotFoundError(f"No product {product_id}"))
+        )
     )
     for method in (
         "async_add_to_cart",

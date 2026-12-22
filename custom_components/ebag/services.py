@@ -6,25 +6,31 @@ from collections.abc import Awaitable, Callable
 from typing import Any
 
 import voluptuous as vol
-from homeassistant.core import HomeAssistant, ServiceCall, callback
+from homeassistant.core import HomeAssistant, ServiceCall, SupportsResponse, callback
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers.service import async_extract_config_entry_ids
 
-from .api import EbagAuthError, EbagClient, EbagError
-from .const import DOMAIN
+from .api import EbagAuthError, EbagClient, EbagError, EbagNotFoundError
+from .barcodes import DATA_BARCODES, BarcodeMapping, normalize_barcode
+from .const import DOMAIN, EVENT_UNKNOWN_BARCODE
 from .coordinator import EbagConfigEntry
 
 ATTR_PRODUCT_ID = "product_id"
 ATTR_QUANTITY = "quantity"
+ATTR_BARCODE = "barcode"
 
 SERVICE_ADD_TO_CART = "add_to_cart"
 SERVICE_SET_CART_QUANTITY = "set_cart_quantity"
 SERVICE_REMOVE_FROM_CART = "remove_from_cart"
 SERVICE_CLEAR_CART = "clear_cart"
+SERVICE_SCAN_BARCODE = "scan_barcode"
+SERVICE_MAP_BARCODE = "map_barcode"
+SERVICE_UNMAP_BARCODE = "unmap_barcode"
 
 _PRODUCT_ID = {vol.Required(ATTR_PRODUCT_ID): cv.positive_int}
 _QUANTITY = vol.All(vol.Coerce(float), vol.Range(min=0, min_included=False))
+_BARCODE = vol.All(cv.string, vol.Length(min=1))
 
 type _Action = Callable[[EbagClient, dict[str, Any]], Awaitable[None]]
 
@@ -61,31 +67,162 @@ _SERVICES: dict[str, tuple[dict[Any, Any], _Action]] = {
 
 @callback
 def async_register_services(hass: HomeAssistant) -> None:
-    """Register the cart services; each targets one or more eBag accounts (devices)."""
+    """Register the cart and barcode services.
+
+    The cart services target one or more eBag accounts (devices). The barcode
+    mappings are shared by all accounts.
+    """
     for name, (fields, action) in _SERVICES.items():
 
         async def _handle(call: ServiceCall, action: _Action = action) -> None:
-            await _async_run(call, action)
+            entries = await _async_targets(call)
+            for entry in entries:
+                await _async_call(call.hass, entry, action, call.data)
 
         hass.services.async_register(
             DOMAIN, name, _handle, schema=cv.make_entity_service_schema(fields)
         )
 
+    hass.services.async_register(
+        DOMAIN,
+        SERVICE_SCAN_BARCODE,
+        _async_scan_barcode,
+        schema=cv.make_entity_service_schema(
+            {
+                vol.Required(ATTR_BARCODE): _BARCODE,
+                vol.Optional(ATTR_QUANTITY, default=1): _QUANTITY,
+            }
+        ),
+        supports_response=SupportsResponse.OPTIONAL,
+    )
+    hass.services.async_register(
+        DOMAIN,
+        SERVICE_MAP_BARCODE,
+        _async_map_barcode,
+        schema=vol.Schema({vol.Required(ATTR_BARCODE): _BARCODE, **_PRODUCT_ID}),
+        supports_response=SupportsResponse.OPTIONAL,
+    )
+    hass.services.async_register(
+        DOMAIN,
+        SERVICE_UNMAP_BARCODE,
+        _async_unmap_barcode,
+        schema=vol.Schema({vol.Required(ATTR_BARCODE): _BARCODE}),
+        supports_response=SupportsResponse.OPTIONAL,
+    )
 
-async def _async_run(call: ServiceCall, action: _Action) -> None:
+
+async def _async_targets(call: ServiceCall) -> list[EbagConfigEntry]:
     entries = _targeted_entries(call.hass, await async_extract_config_entry_ids(call))
     if not entries:
         raise ServiceValidationError("Choose an eBag account as the target of this action.")
+    return entries
+
+
+async def _async_call(
+    hass: HomeAssistant, entry: EbagConfigEntry, action: _Action, data: dict[str, Any]
+) -> None:
+    """Run a client action for one account, then refresh its data."""
+    coordinator = entry.runtime_data
+    try:
+        await action(coordinator.client, data)
+    except EbagAuthError as err:
+        entry.async_start_reauth(hass)
+        raise HomeAssistantError("eBag rejected the stored credentials") from err
+    except EbagError as err:
+        raise HomeAssistantError(f"eBag request failed: {err}") from err
+    await coordinator.async_request_refresh()
+
+
+async def _async_scan_barcode(call: ServiceCall) -> dict[str, Any]:
+    """Add the product of a scanned barcode to the cart.
+
+    An unknown barcode is not an error: the response says so, and the
+    `ebag_unknown_barcode` event is fired so an automation or the scanner
+    panel can ask for the product to map it to.
+    """
+    hass = call.hass
+    entries = await _async_targets(call)
+    barcode = normalize_barcode(call.data[ATTR_BARCODE])
+    mapping = hass.data[DATA_BARCODES].get(barcode)
+    if mapping is None:
+        hass.bus.async_fire(
+            EVENT_UNKNOWN_BARCODE,
+            {ATTR_BARCODE: barcode, "entry_ids": [entry.entry_id for entry in entries]},
+        )
+        return {"status": "unknown", ATTR_BARCODE: barcode}
+    quantity = call.data[ATTR_QUANTITY]
     for entry in entries:
-        coordinator = entry.runtime_data
-        try:
-            await action(coordinator.client, call.data)
-        except EbagAuthError as err:
-            entry.async_start_reauth(call.hass)
-            raise HomeAssistantError("eBag rejected the stored credentials") from err
-        except EbagError as err:
-            raise HomeAssistantError(f"eBag request failed: {err}") from err
-        await coordinator.async_request_refresh()
+        await _async_call(
+            hass, entry, _add, {ATTR_PRODUCT_ID: mapping.product_id, ATTR_QUANTITY: quantity}
+        )
+    return {"status": "added", ATTR_QUANTITY: quantity, **mapping.as_dict()}
+
+
+async def _async_map_barcode(call: ServiceCall) -> dict[str, Any]:
+    """Map a barcode to a product (shared by all accounts)."""
+    mapping = await async_map_barcode(
+        call.hass, call.data[ATTR_BARCODE], call.data[ATTR_PRODUCT_ID]
+    )
+    return mapping.as_dict()
+
+
+async def async_map_barcode(hass: HomeAssistant, barcode: str, product_id: int) -> BarcodeMapping:
+    """Map a barcode to a product, validating the product on the site.
+
+    Raises:
+        ServiceValidationError: if the barcode or product is not valid, or no
+            account is loaded to look the product up with.
+        HomeAssistantError: if the lookup fails.
+    """
+    entries = _loaded_entries(hass)
+    if not entries:
+        raise ServiceValidationError("Set up and load an eBag account first.")
+    try:
+        mapping = await hass.data[DATA_BARCODES].async_map(
+            entries[0].runtime_data.client, barcode, product_id
+        )
+    except ValueError as err:
+        raise ServiceValidationError(str(err)) from err
+    except EbagNotFoundError as err:
+        raise ServiceValidationError(f"eBag has no product {product_id}.") from err
+    except EbagError as err:
+        raise HomeAssistantError(f"eBag request failed: {err}") from err
+    _refresh_cart_views(hass)
+    return mapping
+
+
+async def _async_unmap_barcode(call: ServiceCall) -> dict[str, Any]:
+    """Forget a barcode."""
+    mapping = await async_unmap_barcode(call.hass, call.data[ATTR_BARCODE])
+    return mapping.as_dict()
+
+
+async def async_unmap_barcode(hass: HomeAssistant, barcode: str) -> BarcodeMapping:
+    """Forget a barcode.
+
+    Raises:
+        ServiceValidationError: if the barcode has no mapping.
+    """
+    mapping = await hass.data[DATA_BARCODES].async_unmap(barcode)
+    if mapping is None:
+        raise ServiceValidationError(f"The barcode {barcode} is not mapped.")
+    _refresh_cart_views(hass)
+    return mapping
+
+
+@callback
+def _refresh_cart_views(hass: HomeAssistant) -> None:
+    """Re-render the cart sensors, which show each line's barcode."""
+    for entry in _loaded_entries(hass):
+        entry.runtime_data.async_update_listeners()
+
+
+def _loaded_entries(hass: HomeAssistant) -> list[EbagConfigEntry]:
+    return [
+        entry
+        for entry in hass.config_entries.async_entries(DOMAIN)
+        if hasattr(entry, "runtime_data")
+    ]
 
 
 def _targeted_entries(hass: HomeAssistant, entry_ids: set[str]) -> list[EbagConfigEntry]:

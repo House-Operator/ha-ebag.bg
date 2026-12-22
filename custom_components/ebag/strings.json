@@ -36,11 +36,34 @@
     "step": {
       "init": {
         "title": "eBag options",
+        "description": "Barcodes mapped to products (shared by all eBag accounts):\n\n{barcodes}",
+        "menu_options": {
+          "settings": "Account settings",
+          "add_barcode": "Map a barcode to a product",
+          "remove_barcode": "Remove mapped barcodes"
+        }
+      },
+      "settings": {
+        "title": "eBag options",
         "description": "Leave the password and secret key empty to keep the current ones. See the [instructions]({docs_url}).",
         "data": {
           "scan_interval": "Update interval (seconds)",
           "password": "New password (optional)",
           "otp_secret": "New two-factor secret key (optional)"
+        }
+      },
+      "add_barcode": {
+        "title": "Map a barcode",
+        "description": "Pick a product from the cart, or type its eBag product ID (for example 414458). You can also scan barcodes with the eBag scanner panel in the sidebar.",
+        "data": {
+          "barcode": "Barcode",
+          "product": "Product"
+        }
+      },
+      "remove_barcode": {
+        "title": "Remove barcodes",
+        "data": {
+          "barcodes": "Barcodes to remove"
         }
       }
     },
@@ -48,7 +71,9 @@
       "invalid_auth": "eBag rejected the email, password or two-factor secret.",
       "invalid_otp_secret": "This is not a valid secret key. It contains letters A-Z and digits 2-7.",
       "cannot_connect": "Failed to connect to eBag.",
-      "wrong_account": "These credentials belong to a different eBag account."
+      "wrong_account": "These credentials belong to a different eBag account.",
+      "invalid_product": "The product must be a number, the eBag product ID.",
+      "invalid_mapping": "The barcode is empty or contains spaces, or eBag has no such product."
     }
   },
   "entity": {
@@ -144,6 +169,48 @@
         "device_id": {
           "name": "Account",
           "description": "The eBag account (device) to change the cart of."
+        }
+      }
+    },
+    "scan_barcode": {
+      "name": "Scan barcode",
+      "description": "Adds the product mapped to a barcode to the cart. An unknown barcode fires the ebag_unknown_barcode event and is reported in the response.",
+      "fields": {
+        "device_id": {
+          "name": "Account",
+          "description": "The eBag account (device) whose cart to add to."
+        },
+        "barcode": {
+          "name": "Barcode",
+          "description": "The scanned code."
+        },
+        "quantity": {
+          "name": "Quantity",
+          "description": "How many to add."
+        }
+      }
+    },
+    "map_barcode": {
+      "name": "Map barcode",
+      "description": "Maps a barcode to an eBag product. Mappings are shared by all accounts.",
+      "fields": {
+        "barcode": {
+          "name": "Barcode",
+          "description": "The code to map."
+        },
+        "product_id": {
+          "name": "Product ID",
+          "description": "The eBag product number, for example 414458."
+        }
+      }
+    },
+    "unmap_barcode": {
+      "name": "Unmap barcode",
+      "description": "Forgets the product of a barcode.",
+      "fields": {
+        "barcode": {
+          "name": "Barcode",
+          "description": "The code to forget."
         }
       }
     }

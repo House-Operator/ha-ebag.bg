@@ -163,6 +163,9 @@ async def test_reauth_rejects_another_account(
 
 async def _submit_options(hass: HomeAssistant, entry: MockConfigEntry, user_input: dict) -> dict:
     result = await hass.config_entries.options.async_init(entry.entry_id)
+    result = await hass.config_entries.options.async_configure(
+        result["flow_id"], {"next_step_id": "settings"}
+    )
     return await hass.config_entries.options.async_configure(result["flow_id"], user_input)
 
 

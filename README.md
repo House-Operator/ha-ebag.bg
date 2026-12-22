@@ -1,0 +1,93 @@
+<img src="custom_components/ebag/brand/icon.png" alt="eBag" width="96" align="right">
+
+# eBag for Home Assistant
+
+An unofficial, community-made integration by [ogizhelev](https://github.com/ogizhelev)
+for [eBag](https://ebag.bg), the Bulgarian online grocery store. It is read-only: it
+never places, changes or cancels an order.
+
+[![Open your Home Assistant instance and start setting up the eBag integration.](https://my.home-assistant.io/badges/config_flow_start.svg)](https://my.home-assistant.io/redirect/config_flow_start/?domain=ebag)
+[![Open your Home Assistant instance and open this repository in the Home Assistant Community Store.](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=House-Operator&repository=ha-ebag.bg&category=integration)
+
+## Accounts
+
+Add the integration once per eBag account. Each account gets its own device, its own
+sign-in session and its own set of entities.
+
+## Entities
+
+| Entity | Description |
+| --- | --- |
+| Profile picture (image) | The account's photo, or a generic avatar when the account has none |
+| Orders | Number of orders placed |
+| Latest order date | Shipping date of the most recent order |
+| Latest order delivery slot | Delivery slot of that order, e.g. `от 13:00 до 14:00` |
+| Latest order total | Amount of that order in EUR |
+| Cart items | Number of lines in the cart |
+| Cart total | Cart total in EUR |
+| Delivery subscription (binary sensor) | On while a delivery subscription is active |
+| Unseen notifications | Unread notifications (diagnostic) |
+
+Only what the website's own data shows is implemented. Order status and live delivery
+tracking are not supported, because their values are not known. Data is refreshed every
+5 minutes by default (configurable in the options).
+
+## Installation
+
+1. Add the repository to [HACS](https://hacs.xyz) as a custom repository of type
+   *Integration* (or use the second button above), install **eBag**, and restart Home
+   Assistant. Without HACS, copy `custom_components/ebag` into your Home Assistant
+   `custom_components` folder.
+2. Use the first button above, or go to *Settings → Devices & services → Add
+   integration → eBag*. The button only works once the integration is installed.
+
+## Signing in
+
+Enter the email and password of your eBag account. If the account uses two-factor
+authentication, also enter its secret key (see below).
+
+The password and the secret key are stored in Home Assistant's configuration storage,
+like the credentials of other integrations, so the integration can sign in again when
+the website's session expires. Use an account you are comfortable storing this way, and
+protect your Home Assistant backups.
+
+Only email and password sign-in is supported. An account that is used only through
+Google, Facebook or Apple may have no password; set one on the eBag website first.
+
+### Two-factor authentication
+
+Home Assistant generates the one-time codes itself, so it needs the **secret key**, not
+a code. This is the key you can display when setting up an authenticator app, usually
+offered as an alternative to scanning the QR code ("can't scan the QR code?"). Paste it
+as shown, with or without spaces. You can also paste the full `otpauth://` link behind
+the QR code.
+
+The secret is only displayed while two-factor authentication is being set up. If you
+did not save it, turn two-factor authentication off and on again on the eBag website,
+and add the new key to your authenticator app as well as to Home Assistant.
+
+The codes are the standard kind: six digits, renewed every 30 seconds. The system clock
+of Home Assistant must be correct.
+
+### Changing the password or secret
+
+If eBag rejects the stored credentials, Home Assistant asks you to re-authenticate. You
+can also open the integration, choose *Configure*, and enter a new password and/or
+secret key there. They must belong to the same eBag account.
+
+## Development
+
+```
+python -m venv .venv && .venv/bin/pip install -r requirements_test.txt
+.venv/bin/pytest
+.venv/bin/ruff check . && .venv/bin/ruff format --check .
+```
+
+The client in `custom_components/ebag/api/` has no Home Assistant dependency apart from
+`aiohttp`. Its tests run against a small fake of the website.
+
+## Disclaimer
+
+Not affiliated with or endorsed by eBag. The eBag name and logo belong to their owner and
+are used here only to identify the service this integration works with. The endpoints
+used are undocumented and may change without notice.

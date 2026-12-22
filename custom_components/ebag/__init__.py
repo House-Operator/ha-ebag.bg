@@ -1,0 +1,51 @@
+"""The eBag integration."""
+
+from __future__ import annotations
+
+from aiohttp import CookieJar
+from homeassistant.const import CONF_EMAIL, CONF_PASSWORD
+from homeassistant.core import HomeAssistant
+from homeassistant.helpers.aiohttp_client import async_create_clientsession
+
+from .api import Credentials, EbagClient
+from .const import CONF_OTP_SECRET, CONF_SESSION_ID, PLATFORMS
+from .coordinator import EbagConfigEntry, EbagDataUpdateCoordinator
+from .session_store import ConfigEntrySessionStore
+
+
+async def async_setup_entry(hass: HomeAssistant, entry: EbagConfigEntry) -> bool:
+    """Set up eBag from a config entry."""
+    # The session cookie lives in the client session's cookie jar, so every
+    # account needs a session of its own.
+    session = async_create_clientsession(hass, cookie_jar=CookieJar())
+    client = EbagClient(
+        session,
+        Credentials(
+            email=entry.data[CONF_EMAIL],
+            password=entry.data[CONF_PASSWORD],
+            otp_secret=entry.data.get(CONF_OTP_SECRET),
+        ),
+        session_id=entry.data.get(CONF_SESSION_ID),
+        store=ConfigEntrySessionStore(hass, entry),
+    )
+    coordinator = EbagDataUpdateCoordinator(hass, entry, client)
+    await coordinator.async_config_entry_first_refresh()
+
+    entry.runtime_data = coordinator
+    await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+
+    # A renewed session cookie is written to entry.data, which also notifies
+    # update listeners. Only reload when the options changed.
+    options = dict(entry.options)
+
+    async def _async_options_updated(hass: HomeAssistant, updated: EbagConfigEntry) -> None:
+        if dict(updated.options) != options:
+            await hass.config_entries.async_reload(updated.entry_id)
+
+    entry.async_on_unload(entry.add_update_listener(_async_options_updated))
+    return True
+
+
+async def async_unload_entry(hass: HomeAssistant, entry: EbagConfigEntry) -> bool:
+    """Unload a config entry."""
+    return await hass.config_entries.async_unload_platforms(entry, PLATFORMS)

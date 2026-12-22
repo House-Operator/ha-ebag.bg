@@ -1,0 +1,6 @@
+{
+  "id": 17,
+  "currency": 1,
+  "items": [{"id": 1}, {"id": 2}, {"id": 3}],
+  "totals_and_savings": {"total": "24.45", "total_eur": "12.50", "shipping_price_eur": "0.00"}
+}

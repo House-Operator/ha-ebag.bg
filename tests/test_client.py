@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from datetime import date
+from decimal import Decimal
 from unittest.mock import AsyncMock
 
 import aiohttp
@@ -158,3 +159,82 @@ async def test_unreachable_server(http_session, clock) -> None:
 
     with pytest.raises(EbagConnectionError):
         await client.async_get_profile()
+
+
+async def test_cart_lines(fake_ebag, http_session, clock) -> None:
+    _, url = fake_ebag
+    client = _client(http_session, url, clock)
+    await client.async_login()
+
+    cart = await client.async_get_cart()
+
+    assert [(i.product_id, i.quantity) for i in cart.items] == [
+        (4618, 1.0),
+        (4108, 2.0),
+        (575652, 1.0),
+    ]
+    assert cart.total_eur == Decimal("6.76")
+
+
+async def test_add_to_cart(fake_ebag, http_session, clock) -> None:
+    site, url = fake_ebag
+    client = _client(http_session, url, clock)
+    await client.async_login()
+
+    await client.async_add_to_cart(999)
+    await client.async_add_to_cart(4618, 2)
+
+    assert site.posts == [
+        ("add", {"product_id": "999", "quantity": "1", "unit_type_override": "false"}),
+        ("add", {"product_id": "4618", "quantity": "2", "unit_type_override": "false"}),
+    ]
+    quantities = {i.product_id: i.quantity for i in (await client.async_get_cart()).items}
+    assert quantities == {4618: 3.0, 4108: 2.0, 575652: 1.0, 999: 1.0}
+
+
+async def test_set_remove_and_clear(fake_ebag, http_session, clock) -> None:
+    site, url = fake_ebag
+    client = _client(http_session, url, clock)
+    await client.async_login()
+
+    await client.async_set_cart_quantity(4108, 0.5)
+    await client.async_remove_from_cart(575652)
+    assert {i.product_id: i.quantity for i in (await client.async_get_cart()).items} == {
+        4618: 1.0,
+        4108: 0.5,
+    }
+    assert site.posts[0] == (
+        "update",
+        {"product_id": "4108", "quantity": "0.5", "unit_type_override": "false"},
+    )
+    assert site.posts[1][1]["quantity"] == "0"
+
+    await client.async_clear_cart()  # the site answers with an empty body
+    assert (await client.async_get_cart()).item_count == 0
+
+
+async def test_cart_change_fetches_the_csrf_cookie_after_a_restart(
+    fake_ebag, http_session, clock
+) -> None:
+    site, url = fake_ebag
+    site.sessions.add("session-kept")
+    client = _client(http_session, url, clock, session_id="session-kept")  # no csrftoken cookie
+
+    await client.async_add_to_cart(999)
+
+    assert site.login_count == 0
+    assert len(site.posts) == 1
+
+
+async def test_cart_change_signs_in_again_when_the_session_expired(
+    fake_ebag, http_session, clock
+) -> None:
+    site, url = fake_ebag
+    client = _client(http_session, url, clock)
+    await client.async_login()
+    site.expire_sessions()
+
+    await client.async_add_to_cart(999)
+
+    assert site.login_count == 2
+    assert len(site.posts) == 1

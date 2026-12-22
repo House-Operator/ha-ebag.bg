@@ -53,19 +53,99 @@
   },
   "entity": {
     "binary_sensor": {
-      "delivery_subscription": { "name": "Delivery subscription" }
+      "delivery_subscription": {
+        "name": "Delivery subscription"
+      }
     },
     "image": {
-      "profile_picture": { "name": "Profile picture" }
+      "profile_picture": {
+        "name": "Profile picture"
+      }
     },
     "sensor": {
-      "order_count": { "name": "Orders" },
-      "latest_order_date": { "name": "Latest order date" },
-      "latest_order_slot": { "name": "Latest order delivery slot" },
-      "latest_order_total": { "name": "Latest order total" },
-      "cart_items": { "name": "Cart items" },
-      "cart_total": { "name": "Cart total" },
-      "unseen_notifications": { "name": "Unseen notifications" }
+      "order_count": {
+        "name": "Orders"
+      },
+      "latest_order_date": {
+        "name": "Latest order date"
+      },
+      "latest_order_slot": {
+        "name": "Latest order delivery slot"
+      },
+      "latest_order_total": {
+        "name": "Latest order total"
+      },
+      "cart_items": {
+        "name": "Cart items"
+      },
+      "cart_total": {
+        "name": "Cart total"
+      },
+      "unseen_notifications": {
+        "name": "Unseen notifications"
+      }
+    }
+  },
+  "services": {
+    "add_to_cart": {
+      "name": "Add to cart",
+      "description": "Adds a product to the cart of an eBag account.",
+      "fields": {
+        "device_id": {
+          "name": "Account",
+          "description": "The eBag account (device) to change the cart of."
+        },
+        "product_id": {
+          "name": "Product ID",
+          "description": "The eBag product number, as in the product's address on the website."
+        },
+        "quantity": {
+          "name": "Quantity",
+          "description": "How many to add."
+        }
+      }
+    },
+    "set_cart_quantity": {
+      "name": "Set cart quantity",
+      "description": "Sets the quantity of a product that is already in the cart.",
+      "fields": {
+        "device_id": {
+          "name": "Account",
+          "description": "The eBag account (device) to change the cart of."
+        },
+        "product_id": {
+          "name": "Product ID",
+          "description": "The eBag product number."
+        },
+        "quantity": {
+          "name": "Quantity",
+          "description": "The new quantity."
+        }
+      }
+    },
+    "remove_from_cart": {
+      "name": "Remove from cart",
+      "description": "Removes a product from the cart.",
+      "fields": {
+        "device_id": {
+          "name": "Account",
+          "description": "The eBag account (device) to change the cart of."
+        },
+        "product_id": {
+          "name": "Product ID",
+          "description": "The eBag product number."
+        }
+      }
+    },
+    "clear_cart": {
+      "name": "Clear cart",
+      "description": "Removes every product from the cart.",
+      "fields": {
+        "device_id": {
+          "name": "Account",
+          "description": "The eBag account (device) to change the cart of."
+        }
+      }
     }
   }
 }

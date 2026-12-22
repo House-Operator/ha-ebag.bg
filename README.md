@@ -23,14 +23,41 @@ sign-in session and its own set of entities.
 | Latest order date | Shipping date of the most recent order |
 | Latest order delivery slot | Delivery slot of that order, e.g. `от 13:00 до 14:00` |
 | Latest order total | Amount of that order in EUR |
-| Cart items | Number of lines in the cart |
+| Cart items | Number of lines in the cart. The `items` attribute lists each line: product ID, name, quantity, unit price, line total and availability |
 | Cart total | Cart total in EUR |
 | Delivery subscription (binary sensor) | On while a delivery subscription is active |
 | Unseen notifications | Unread notifications (diagnostic) |
 
-Only what the website's own data shows is implemented. Order status and live delivery
-tracking are not supported, because their values are not known. Data is refreshed every
+Only what the website's own data shows is implemented. Order status, the contents of an
+order and live delivery tracking are not supported yet, because their data has not been
+seen. Data is refreshed every
 5 minutes by default (configurable in the options).
+
+## Cart actions
+
+Four actions change the cart of an account. Choose the account in the action's *Account* field.
+
+| Action | Fields |
+| --- | --- |
+| `ebag.add_to_cart` | `product_id`, `quantity` (default 1) |
+| `ebag.set_cart_quantity` | `product_id`, `quantity` |
+| `ebag.remove_from_cart` | `product_id` |
+| `ebag.clear_cart` | none |
+
+`product_id` is eBag's product number, the same value as in the cart sensor's `items`
+attribute. The cart sensor refreshes right after each action.
+
+```yaml
+action: ebag.add_to_cart
+data:
+  device_id: <the eBag account's device ID>
+  product_id: 4618
+  quantity: 2
+```
+
+Adding was checked against a capture of the website. Changing a quantity, removing and
+clearing use the requests found in the website's code and have not been run against the
+live site.
 
 ## Installation
 

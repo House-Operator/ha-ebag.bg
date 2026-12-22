@@ -73,7 +73,7 @@ async def _async_sign_in(hass: HomeAssistant, credentials: Credentials) -> tuple
         session_id = await client.async_login()
         return await client.async_get_profile(), session_id
     finally:
-        await session.close()
+        session.detach()  # required for sessions created with auto_cleanup=False
 
 
 def _error_code(err: EbagError) -> str:

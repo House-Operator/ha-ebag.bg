@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+import logging
 import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
@@ -18,6 +20,8 @@ from .exceptions import (
 )
 from .models import Cart, OrderSummary, Profile
 from .totp import generate_totp
+
+_LOGGER = logging.getLogger(__name__)
 
 BASE_URL = "https://ebag.bg"
 
@@ -138,8 +142,8 @@ class EbagClient:
 
     async def async_get_orders(self) -> list[OrderSummary]:
         """Return the first page of orders."""
-        raw = await self._get(
-            "/orders/list/json", params={"page": "1", "exclude_additional_order": "true"}
+        raw = await self._call(
+            "GET", "/orders/list/json", params={"page": "1", "exclude_additional_order": "true"}
         )
         results = raw.get("results") if isinstance(raw, dict) else None
         if not isinstance(results, list):
@@ -148,22 +152,78 @@ class EbagClient:
 
     async def async_get_cart(self) -> Cart:
         """Return the current cart."""
-        return Cart.from_api(await self._get("/cart/json"))
+        cart = Cart.from_api(await self._call("GET", "/cart/json"))
+        _LOGGER.debug("Cart has %d lines", cart.item_count)
+        return cart
 
-    async def _get(self, path: str, *, params: Mapping[str, str] | None = None) -> Any:
-        """GET JSON, signing in again and retrying once if the session expired."""
+    async def async_add_to_cart(self, product_id: int, quantity: float = 1) -> None:
+        """Add `quantity` of a product to the cart."""
+        await self._post_cart("/cart/add", product_id, quantity)
+
+    async def async_set_cart_quantity(self, product_id: int, quantity: float) -> None:
+        """Set the quantity of a product already in the cart."""
+        await self._post_cart("/cart/update", product_id, quantity)
+
+    async def async_remove_from_cart(self, product_id: int) -> None:
+        """Remove a product from the cart."""
+        await self._post_cart("/cart/remove", product_id, 0)
+
+    async def async_clear_cart(self) -> None:
+        """Remove every product from the cart."""
+        await self._call("POST", "/cart/clear")
+
+    async def _post_cart(self, path: str, product_id: int, quantity: float) -> None:
+        await self._call(
+            "POST",
+            path,
+            data={
+                "product_id": str(product_id),
+                "quantity": f"{quantity:g}",
+                "unit_type_override": "false",
+            },
+        )
+
+    async def _call(
+        self,
+        method: str,
+        path: str,
+        *,
+        params: Mapping[str, str] | None = None,
+        data: Mapping[str, str] | None = None,
+    ) -> Any:
+        """Send a request, signing in again and retrying once if the session expired."""
         try:
-            return await self._request("GET", path, params=params)
+            return await self._send(method, path, params, data)
         except EbagApiError as err:
             if err.status not in _UNAUTHENTICATED_STATUSES:
                 raise
         await self.async_login()
         try:
-            return await self._request("GET", path, params=params)
+            return await self._send(method, path, params, data)
         except EbagApiError as err:
             if err.status in _UNAUTHENTICATED_STATUSES:
                 raise EbagAuthError("Not signed in") from err
             raise
+
+    async def _send(
+        self,
+        method: str,
+        path: str,
+        params: Mapping[str, str] | None,
+        data: Mapping[str, str] | None,
+    ) -> Any:
+        headers = await self._csrf_headers() if method != "GET" else None
+        return await self._request(method, path, params=params, data=data, headers=headers)
+
+    async def _csrf_headers(self) -> dict[str, str]:
+        """Headers the site requires on requests that change data."""
+        csrf = self._get_cookie(CSRF_COOKIE)
+        if csrf is None:  # e.g. after a restart with a restored session
+            await self._request("GET", "/", expect_json=False)
+            csrf = self._get_cookie(CSRF_COOKIE)
+        if csrf is None:
+            raise EbagParseError("The site did not issue a CSRF cookie")
+        return {"X-CSRFToken": csrf, "Origin": self._base_url, "Referer": f"{self._base_url}/"}
 
     async def _request(
         self,
@@ -186,10 +246,10 @@ class EbagClient:
             ) as response:
                 if response.status >= 400:
                     raise EbagApiError(response.status)
-                if not expect_json:
-                    await response.read()
+                text = await response.text()
+                if not expect_json or not text.strip():
                     return None
-                return await response.json(content_type=None)
+                return json.loads(text)
         except (aiohttp.ClientError, TimeoutError) as err:
             raise EbagConnectionError(str(err) or type(err).__name__) from err
         except ValueError as err:  # json.JSONDecodeError

@@ -161,6 +161,7 @@ async def _async_scan_barcode(call: ServiceCall) -> dict[str, Any]:
         return {"status": "invalid", ATTR_BARCODE: barcode, "problem": problem}
     mapping = hass.data[DATA_BARCODES].get(barcode)
     if mapping is None:
+        await hass.data[DATA_BARCODES].async_note_unknown(barcode)
         hass.bus.async_fire(
             EVENT_UNKNOWN_BARCODE,
             {ATTR_BARCODE: barcode, "entry_ids": [entry.entry_id for entry in entries]},

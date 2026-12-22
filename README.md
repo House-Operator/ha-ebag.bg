@@ -84,8 +84,15 @@ browser:
 - **Scan:** a barcode that is mapped opens a sheet with the product (picture, price,
   availability, how many are already in the cart) and asks *How many?* before adding it.
   An unknown barcode asks which product it is: pick a line of the cart, or type a product
-  ID (for example `414458`); after mapping it, the same sheet opens.
+  ID (for example `414458`); after mapping it, the same sheet opens. *Map later* leaves it
+  for the *Barcodes* page.
 - **Add by product ID:** type an ID, check the product, choose the quantity.
+- **Two pages:** *Cart* (scan, add by ID, the cart lines) and *Barcodes*. The Barcodes page
+  has its own scanner that only fills in a form and never touches the cart, a *Map a
+  barcode* form (barcode plus product ID or a cart line), the codes *waiting to be mapped*
+  (every scanned code without a mapping is remembered, also those scanned through
+  `ebag.scan_barcode`; map or dismiss each), the cart lines that have no barcode yet (*Scan
+  code*), and everything that is mapped, with pictures, and *Remove*.
 - **Pictures** are fetched through Home Assistant, so they show whatever proxy sits in
   front of it.
 
@@ -127,7 +134,7 @@ detector (Android Chrome) that is used first.
 
 *Settings → Devices & services → eBag → Configure* offers *Map a barcode to a product*
 (pick a cart line or type a product ID), and *Remove mapped barcodes*. The page also lists
-what is mapped. The same can be done with actions:
+what is mapped. The same can be done with the panel's *Barcodes* page and with actions:
 
 | Action | Fields |
 | --- | --- |
@@ -137,8 +144,8 @@ what is mapped. The same can be done with actions:
 
 `ebag.scan_barcode` returns `status: added`, `unknown`, `invalid` (the check digit is wrong:
 a misread; nothing happens) or `duplicate` (the same barcode was scanned for the same account
-within 2 seconds, so it was not added again). For an unknown barcode
-it also fires the `ebag_unknown_barcode` event (`barcode`, `entry_ids`), so an automation
+within 2 seconds, so it was not added again). An unknown barcode is also kept
+(the 50 most recent) on the panel's Barcodes page, and fires the `ebag_unknown_barcode` event (`barcode`, `entry_ids`), so an automation
 can notify you. A 12-digit UPC-A code and the same code as 13-digit EAN-13 are treated as
 one barcode.
 

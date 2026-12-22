@@ -30,6 +30,7 @@ STATIC_URL = "/ebag_static"
 FRONTEND_DIR = Path(__file__).parent / "frontend"
 
 WS_OVERVIEW = "ebag/overview"
+WS_RETRY = "ebag/retry"
 WS_REFRESH = "ebag/refresh"
 WS_PRODUCT = "ebag/product"
 WS_LOOKUP_BARCODE = "ebag/lookup_barcode"
@@ -47,17 +48,17 @@ class ProductImageView(HomeAssistantView):
     policy or proxy sits in front of Home Assistant, and each picture is fetched once.
     """
 
-    url = "/api/ebag/product_image/{product_id}"
-    name = "api:ebag:product_image"
+    url = "/api/ebag/image/{image_id}"
+    name = "api:ebag:image"
 
     def __init__(self) -> None:
         self._cache: OrderedDict[int, tuple[bytes, str]] = OrderedDict()
 
-    async def get(self, request: web.Request, product_id: str) -> web.Response:
-        """Return the picture of a product."""
-        if not (product_id.isascii() and product_id.isdigit()) or len(product_id) > 12:
+    async def get(self, request: web.Request, image_id: str) -> web.Response:
+        """Return a picture, by the image id the cart and product data give."""
+        if not (image_id.isascii() and image_id.isdigit()) or len(image_id) > 12:
             raise web.HTTPNotFound
-        number = int(product_id)
+        number = int(image_id)
         if number not in self._cache:
             self._cache[number] = await self._fetch(request.app[KEY_HASS], number)
             while len(self._cache) > IMAGE_CACHE_SIZE:
@@ -70,12 +71,10 @@ class ProductImageView(HomeAssistantView):
         )
 
     @staticmethod
-    async def _fetch(hass: HomeAssistant, product_id: int) -> tuple[bytes, str]:
+    async def _fetch(hass: HomeAssistant, image_id: int) -> tuple[bytes, str]:
         session = async_get_clientsession(hass)
         try:
-            async with session.get(
-                product_image_url(product_id), timeout=IMAGE_TIMEOUT
-            ) as response:
+            async with session.get(product_image_url(image_id), timeout=IMAGE_TIMEOUT) as response:
                 if response.status != HTTPStatus.OK:
                     raise web.HTTPNotFound
                 content_type = response.content_type
@@ -95,7 +94,7 @@ async def async_setup_frontend(hass: HomeAssistant) -> None:
         [StaticPathConfig(STATIC_URL, str(FRONTEND_DIR), cache_headers=False)]
     )
     hass.http.register_view(ProductImageView())
-    for command in (_ws_overview, _ws_refresh, _ws_product, _ws_lookup_barcode):
+    for command in (_ws_overview, _ws_retry, _ws_refresh, _ws_product, _ws_lookup_barcode):
         websocket_api.async_register_command(hass, command)
 
 
@@ -139,7 +138,9 @@ def async_remove_panel(hass: HomeAssistant) -> None:
 
 def _account_view(hass: HomeAssistant, entry: EbagConfigEntry) -> dict[str, Any]:
     """One loaded account with its cart, as the panel shows it."""
-    device = dr.async_get(hass).async_get_device(identifiers={(DOMAIN, entry.entry_id)})
+    device = dr.async_get(hass).async_get_device_by_identifier(
+        (DOMAIN, entry.entry_id), entry.entry_id
+    )
     cart = entry.runtime_data.data.cart
     return {
         "entry_id": entry.entry_id,
@@ -162,14 +163,41 @@ def _loaded_entry(hass: HomeAssistant, entry_id: str) -> EbagConfigEntry | None:
 def _ws_overview(
     hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
 ) -> None:
-    """Send the loaded accounts with their carts, and all barcode mappings."""
-    accounts = [
-        _account_view(hass, entry)
-        for entry in hass.config_entries.async_entries(DOMAIN)
-        if hasattr(entry, "runtime_data")
+    """Send the loaded accounts with their carts, and all barcode mappings.
+
+    Accounts that are not loaded (eBag unreachable, waiting to retry, needing a new
+    password) come as `unavailable` with the reason, so the panel can say so.
+    """
+    entries = hass.config_entries.async_entries(DOMAIN)
+    accounts = [_account_view(hass, entry) for entry in entries if hasattr(entry, "runtime_data")]
+    unavailable = [
+        {
+            "entry_id": entry.entry_id,
+            "title": entry.title,
+            "state": entry.state.value,
+            "reason": entry.reason,
+        }
+        for entry in entries
+        if not hasattr(entry, "runtime_data")
     ]
     mappings = [m.as_dict() for m in hass.data[DATA_BARCODES].all()]
-    connection.send_result(msg["id"], {"accounts": accounts, "mappings": mappings})
+    connection.send_result(
+        msg["id"], {"accounts": accounts, "unavailable": unavailable, "mappings": mappings}
+    )
+
+
+@websocket_api.websocket_command({vol.Required("type"): WS_RETRY, vol.Required("entry_id"): str})
+@websocket_api.async_response
+async def _ws_retry(
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
+) -> None:
+    """Set an account up again now instead of waiting for the next automatic retry."""
+    entry = hass.config_entries.async_get_entry(msg["entry_id"])
+    if entry is None or entry.domain != DOMAIN:
+        connection.send_error(msg["id"], websocket_api.ERR_NOT_FOUND, "No such eBag account")
+        return
+    await hass.config_entries.async_reload(entry.entry_id)
+    connection.send_result(msg["id"], None)
 
 
 @websocket_api.websocket_command({vol.Required("type"): WS_REFRESH, vol.Required("entry_id"): str})
@@ -226,6 +254,7 @@ async def _ws_product(
             "price_eur": str(product.price_eur) if product.price_eur is not None else None,
             "available": product.available,
             "image_url": product.image_url,
+            "image_id": product.image_id,
         },
     )
 

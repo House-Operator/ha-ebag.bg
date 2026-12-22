@@ -13,9 +13,13 @@ SITE_URL = "https://ebag.bg"
 PRODUCT_IMAGE_SIZE = 400
 
 
-def product_image_url(product_id: int) -> str:
-    """Address of a product's main picture (the site serves it without sign-in)."""
-    return f"{SITE_URL}/products/images/{product_id}/{PRODUCT_IMAGE_SIZE}/webp"
+def product_image_url(image_id: int) -> str:
+    """Address of a picture, by its image id (the site serves it without sign-in).
+
+    The number in the address is the picture's own id (`main_image_id` of the product),
+    not the product's. With a product id the site answers with a grey placeholder.
+    """
+    return f"{SITE_URL}/products/images/{image_id}/{PRODUCT_IMAGE_SIZE}/webp"
 
 
 def _as_dict(raw: Any, what: str) -> dict[str, Any]:
@@ -103,9 +107,18 @@ class OrderSummary:
         )
 
 
-def _has_image(product: dict[str, Any]) -> bool:
-    image_id = product.get("main_image_id")
-    return image_id is not None and image_id != ""
+def _image_id(product: dict[str, Any]) -> int | None:
+    """The id of the product's main picture; the site sends it as a number or a string."""
+    raw = product.get("main_image_id")
+    if isinstance(raw, int) and not isinstance(raw, bool):
+        return raw if raw > 0 else None
+    if isinstance(raw, str) and raw.isascii() and raw.isdigit():
+        return int(raw) or None
+    return None
+
+
+def _image_url(image_id: int | None) -> str | None:
+    return product_image_url(image_id) if image_id is not None else None
 
 
 @dataclass(frozen=True, slots=True)
@@ -118,6 +131,7 @@ class Product:
     unit_weight_text: str | None
     price_eur: Decimal | None
     available: bool
+    image_id: int | None
     image_url: str | None
 
     @classmethod
@@ -127,6 +141,7 @@ class Product:
         product_id = product.get("id")
         if not isinstance(product_id, int) or isinstance(product_id, bool):
             raise EbagParseError("Product has no id")
+        image_id = _image_id(product)
         return cls(
             product_id=product_id,
             name=_text(product.get("name")) or _text(product.get("name_en")) or str(product_id),
@@ -134,7 +149,8 @@ class Product:
             unit_weight_text=_text(product.get("unit_weight_text")),
             price_eur=_amount(product.get("current_price_eur")),
             available=product.get("is_available") is True,
-            image_url=product_image_url(product_id) if _has_image(product) else None,
+            image_id=image_id,
+            image_url=_image_url(image_id),
         )
 
 
@@ -150,6 +166,7 @@ class CartItem:
     unit_weight_text: str | None
     name_en: str | None = None
     image_url: str | None = None
+    image_id: int | None = None
 
     @property
     def line_total_eur(self) -> Decimal | None:
@@ -167,6 +184,7 @@ class CartItem:
         if not isinstance(product_id, int) or isinstance(product_id, bool):
             raise EbagParseError("Cart item has no product id")
         quantity = item.get("quantity")
+        image_id = _image_id(product)
         return cls(
             product_id=product_id,
             name=_text(product.get("name")) or _text(product.get("name_en")) or str(product_id),
@@ -175,7 +193,8 @@ class CartItem:
             available=item.get("available") is True,
             unit_weight_text=_text(product.get("unit_weight_text")),
             name_en=_text(product.get("name_en")),
-            image_url=product_image_url(product_id) if _has_image(product) else None,
+            image_url=_image_url(image_id),
+            image_id=image_id,
         )
 
 

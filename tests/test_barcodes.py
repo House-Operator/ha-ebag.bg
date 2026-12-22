@@ -9,6 +9,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 from homeassistant.components import websocket_api
+from homeassistant.config_entries import ConfigEntryState
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.setup import async_setup_component
@@ -16,7 +17,7 @@ from pytest_homeassistant_custom_component.common import MockConfigEntry, async_
 from pytest_homeassistant_custom_component.test_util.aiohttp import AiohttpClientMocker
 from pytest_homeassistant_custom_component.typing import ClientSessionGenerator, WebSocketGenerator
 
-from custom_components.ebag.api import Cart, EbagConnectionError, EbagNotFoundError
+from custom_components.ebag.api import Cart, EbagApiError, EbagConnectionError, EbagNotFoundError
 from custom_components.ebag.barcodes import (
     DATA_BARCODES,
     BarcodeStore,
@@ -31,9 +32,11 @@ from custom_components.ebag.panel import (
     _ws_overview,
     _ws_product,
     _ws_refresh,
+    _ws_retry,
     async_register_panel,
 )
 
+from .conftest import make_entry
 from .test_init import _device_id, _setup
 
 BARCODE = "3800082900567"  # a real EAN-13, with a correct check digit
@@ -222,24 +225,90 @@ async def test_cart_sensor_shows_the_barcode_and_image(
 
     assert items[0]["barcode"] == "111"
     assert items[0]["barcodes"] == ["111"]
-    assert items[0]["image_url"] == "https://ebag.bg/products/images/4618/400/webp"
+    # The picture is addressed by its image id, not by the product id (4618).
+    assert items[0]["image_url"] == "https://ebag.bg/products/images/178320/400/webp"
+    assert items[0]["image_id"] == 178320
     assert items[1]["barcode"] is None
     assert items[1]["image_url"] is None
     assert items[2]["available"] is False
 
 
-async def test_panel_is_registered_with_the_first_account_and_removed_with_the_last(
+async def test_panel_is_registered_even_when_eBag_is_unreachable(
+    hass: HomeAssistant,
+    client: MagicMock,
+    mock_entry: MockConfigEntry,
+    mock_frontend: dict[str, MagicMock],
+) -> None:
+    client.async_get_profile.side_effect = EbagApiError(503)
+
+    await _setup(hass, mock_entry)
+
+    assert mock_entry.state is ConfigEntryState.SETUP_RETRY
+    mock_frontend["register"].assert_awaited()
+
+
+async def test_panel_stays_while_an_account_reloads_and_goes_with_the_last_one(
     hass: HomeAssistant,
     client: MagicMock,
     mock_entry: MockConfigEntry,
     mock_frontend: dict[str, MagicMock],
 ) -> None:
     await _setup(hass, mock_entry)
-    mock_frontend["register"].assert_awaited()
+    other = make_entry()
+    other.add_to_hass(hass)
 
     await hass.config_entries.async_unload(mock_entry.entry_id)
+    await hass.config_entries.async_remove(other.entry_id)
+    mock_frontend["remove"].assert_not_called()  # one account is left
+
+    await hass.config_entries.async_remove(mock_entry.entry_id)
 
     mock_frontend["remove"].assert_called_once_with(hass)
+
+
+async def test_overview_lists_accounts_that_are_not_loaded(
+    hass: HomeAssistant,
+    client: MagicMock,
+    mock_entry: MockConfigEntry,
+    hass_ws_client: WebSocketGenerator,
+) -> None:
+    client.async_get_profile.side_effect = EbagApiError(503)
+    await _setup(hass, mock_entry)
+
+    reply = await _panel_ws(hass, hass_ws_client, {"type": "ebag/overview"})
+
+    assert reply["result"]["accounts"] == []
+    (waiting,) = reply["result"]["unavailable"]
+    assert waiting["entry_id"] == mock_entry.entry_id
+    assert waiting["state"] == "setup_retry"
+    assert "503" in waiting["reason"]
+
+
+async def test_retry_sets_the_account_up_again(
+    hass: HomeAssistant,
+    client: MagicMock,
+    mock_entry: MockConfigEntry,
+    hass_ws_client: WebSocketGenerator,
+) -> None:
+    client.async_get_profile.side_effect = EbagApiError(503)
+    await _setup(hass, mock_entry)
+    client.async_get_profile.side_effect = None
+
+    reply = await _panel_ws(
+        hass, hass_ws_client, {"type": "ebag/retry", "entry_id": mock_entry.entry_id}
+    )
+    await hass.async_block_till_done()
+
+    assert reply["success"] is True
+    assert mock_entry.state is ConfigEntryState.LOADED
+
+
+async def test_retry_of_an_unknown_account(
+    hass: HomeAssistant, hass_ws_client: WebSocketGenerator
+) -> None:
+    reply = await _panel_ws(hass, hass_ws_client, {"type": "ebag/retry", "entry_id": "nope"})
+
+    assert reply["error"]["code"] == "not_found"
 
 
 async def test_overview_websocket_command(
@@ -319,7 +388,7 @@ async def test_options_flow_rejects_bad_mappings(
 
 
 async def _panel_ws(hass: HomeAssistant, hass_ws_client: WebSocketGenerator, message: dict) -> dict:
-    for command in (_ws_overview, _ws_refresh, _ws_product, _ws_lookup_barcode):
+    for command in (_ws_overview, _ws_retry, _ws_refresh, _ws_product, _ws_lookup_barcode):
         websocket_api.async_register_command(hass, command)
     ws = await hass_ws_client(hass)
     await ws.send_json({"id": 1, **message})
@@ -393,7 +462,8 @@ async def test_product_lookup(
         "unit_weight_text": "60 г",
         "price_eur": "0.79",
         "available": True,
-        "image_url": "https://ebag.bg/products/images/414458/400/webp",
+        "image_url": "https://ebag.bg/products/images/163422/400/webp",
+        "image_id": 163422,
     }
 
 
@@ -447,7 +517,7 @@ async def test_product_image_is_served_through_home_assistant_and_cached(
     hass: HomeAssistant, hass_client: ClientSessionGenerator, aioclient_mock: AiohttpClientMocker
 ) -> None:
     aioclient_mock.get(
-        "https://ebag.bg/products/images/414458/400/webp",
+        "https://ebag.bg/products/images/163422/400/webp",
         content=b"\xff\xd8picture",
         headers={"Content-Type": "image/jpeg"},
     )
@@ -455,8 +525,8 @@ async def test_product_image_is_served_through_home_assistant_and_cached(
     hass.http.register_view(ProductImageView())
     client = await hass_client()
 
-    first = await client.get("/api/ebag/product_image/414458")
-    second = await client.get("/api/ebag/product_image/414458")
+    first = await client.get("/api/ebag/image/163422")
+    second = await client.get("/api/ebag/image/163422")
 
     assert first.status == 200
     assert first.content_type == "image/jpeg"
@@ -489,7 +559,7 @@ async def test_product_image_errors(
     hass.http.register_view(ProductImageView())
     client = await hass_client()
 
-    assert (await client.get(f"/api/ebag/product_image/{path}")).status == expected
+    assert (await client.get(f"/api/ebag/image/{path}")).status == expected
 
 
 async def test_product_image_needs_a_signed_in_user(
@@ -499,7 +569,7 @@ async def test_product_image_needs_a_signed_in_user(
     hass.http.register_view(ProductImageView())
     client = await hass_client_no_auth()
 
-    assert (await client.get("/api/ebag/product_image/414458")).status == 401
+    assert (await client.get("/api/ebag/image/163422")).status == 401
 
 
 @pytest.mark.parametrize(

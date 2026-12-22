@@ -100,7 +100,9 @@ def test_cart_item_requires_a_product_id(item: object) -> None:
 def test_cart_item_has_an_image_when_the_product_has_one() -> None:
     items = Cart.from_api(load_fixture("cart_filled.json")).items
 
-    assert items[0].image_url == "https://ebag.bg/products/images/4618/400/webp"
+    # The picture is addressed by its image id, not by the product id (4618).
+    assert items[0].image_url == "https://ebag.bg/products/images/178320/400/webp"
+    assert items[0].image_id == 178320
     assert items[0].name_en == "Salad Kenar Russian with Ham"
     assert items[1].image_url is None
 
@@ -121,10 +123,35 @@ def test_product() -> None:
     assert product.product_id == 414458
     assert product.price_eur == Decimal("0.79")
     assert product.available is True
-    assert product.image_url == "https://ebag.bg/products/images/414458/400/webp"
+    assert product.image_id == 163422
+    assert product.image_url == "https://ebag.bg/products/images/163422/400/webp"
 
 
 @pytest.mark.parametrize("raw", [None, [], {}, {"id": True}])
 def test_product_rejects_wrong_shape(raw: object) -> None:
     with pytest.raises(EbagParseError):
         Product.from_api(raw)
+
+
+@pytest.mark.parametrize(
+    ("main_image_id", "expected"),
+    [
+        (178320, 178320),
+        ("178320", 178320),
+        (None, None),
+        ("", None),
+        (0, None),
+        (True, None),
+        ("x1", None),
+    ],
+)
+def test_image_id_is_read_from_a_number_or_a_string(
+    main_image_id: object, expected: int | None
+) -> None:
+    product = Product.from_api({"id": 5, "main_image_id": main_image_id})
+
+    assert product.image_id == expected
+    assert (product.image_url is None) == (expected is None)
+    if expected is not None:
+        assert f"/{expected}/" in product.image_url
+        assert "/5/" not in product.image_url  # never the product id

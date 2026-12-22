@@ -12,6 +12,7 @@ const HINT_AFTER_MS = 8000;
 const DARK_LEVEL = 55; // average brightness (0-255) below which the picture is "dark"
 const QUANTITY_DELAY_MS = 700; // wait for more taps on + and − before sending
 const SWIPE_MIN_PX = 90;
+const RECHECK_MS = 15000; // how often to look again while an account is not available
 // Barcodes are read best when each bar is a few pixels wide: small regions are enlarged
 // to about TARGET_WIDTH pixels (at most 3x), very large ones reduced to MAX_WIDTH.
 const TARGET_WIDTH = 1400;
@@ -265,6 +266,7 @@ class EbagScanner extends HTMLElement {
     this._nativeOpen = false;
     this._busWrapper = null;
     this._busOriginal = null;
+    this._recheckTimer = null;
     this._focusManual = false;
     this._images = new Map(); // product id -> blob URL | Promise | null (no picture)
     this._pendingQty = new Map(); // product id -> {quantity, item, timer}
@@ -290,6 +292,7 @@ class EbagScanner extends HTMLElement {
   set panel(_) {}
 
   disconnectedCallback() {
+    clearTimeout(this._recheckTimer);
     this._stopCamera();
     this._closeNative();
     for (const id of [...this._pendingQty.keys()]) this._flushQuantity(id, true);
@@ -315,6 +318,11 @@ class EbagScanner extends HTMLElement {
     const ids = this._overview.accounts.map((a) => a.entry_id);
     if (!ids.includes(this._entryId)) this._entryId = ids[0] ?? null;
     this._syncedAt = new Date();
+    // While an account is waiting to retry, look again until it is back.
+    clearTimeout(this._recheckTimer);
+    if (this._overview.unavailable?.length) {
+      this._recheckTimer = setTimeout(() => this._load(), RECHECK_MS);
+    }
     this._render();
   }
 
@@ -935,16 +943,44 @@ class EbagScanner extends HTMLElement {
       root.append(this._el("div", { class: "status", textContent: this._status?.text ?? "Loading…" }));
       return;
     }
+    const unavailable = this._unavailableCards();
     if (!this._overview.accounts.length) {
-      root.append(this._el("div", { class: "status", textContent: "No eBag account is loaded." }));
+      if (unavailable.length) root.append(...unavailable);
+      else root.append(this._el("div", { class: "status", textContent: "No eBag account is set up. Add one under Settings → Devices & services." }));
       return;
     }
-    root.append(this._headerCard());
+    root.append(this._headerCard(), ...unavailable);
     if (this._status) root.append(this._statusBar());
     if (this._add) root.append(this._addSheet());
     root.append(this._scanCard(keepVideo), this._productCard(), this._cartCard(), this._mappingsCard());
     // Moving a video element in the DOM pauses it.
     keepVideo?.play().catch(() => {});
+  }
+
+  /* A card for each account that is not loaded: why, and a button to try again now. */
+  _unavailableCards() {
+    const states = {
+      setup_retry: "waiting to try again",
+      setup_error: "setup failed",
+      not_loaded: "not loaded",
+      migration_error: "needs a migration",
+      failed_unload: "could not be unloaded",
+    };
+    return (this._overview.unavailable ?? []).map((entry) =>
+      this._el("div", { class: "card" },
+        this._el("div", { class: "name", textContent: `${entry.title} is not available: ${states[entry.state] ?? entry.state}` }),
+        this._el("div", { class: "meta", textContent: entry.reason || "No reason was given." }),
+        this._el("div", { class: "hint", textContent: "Home Assistant tries again by itself, and this page checks every 15 seconds." }),
+        this._el("div", { class: "row" }, this._button("Try again now", () => this._retry(entry.entry_id), "primary"))
+      )
+    );
+  }
+
+  _retry(entryId) {
+    return this._act(async () => {
+      await this._ws("ebag/retry", { entry_id: entryId });
+      await this._load();
+    });
   }
 
   _statusBar() {

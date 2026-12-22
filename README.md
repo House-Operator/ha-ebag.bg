@@ -70,6 +70,10 @@ mappings are saved in Home Assistant and shared by all eBag accounts.
 *eBag cart* appears in the sidebar and controls an account's cart from the phone or a
 browser:
 
+- **When eBag is unreachable:** the sidebar entry stays. An account that Home Assistant
+  could not set up (for example eBag answered HTTP 503) is shown with the reason and a
+  *Try again now* button; the page checks again every 15 seconds and shows the cart as
+  soon as the account is back.
 - **Account, totals and refresh:** choose the eBag account at the top. It shows the number
   of items and lines and the cart total (delivery is not included). *Refresh from eBag*
   fetches the cart from the site right now instead of waiting for the next poll; the cart

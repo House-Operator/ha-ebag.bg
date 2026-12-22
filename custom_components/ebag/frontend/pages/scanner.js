@@ -4,6 +4,7 @@
 import { formatQuantity, roundQuantity } from "../lib/format.js";
 import { STATE } from "../lib/scan-flow.js";
 import { el } from "../components/dom.js";
+import { productFinder } from "../components/product-finder.js";
 import { trendLine } from "../components/trend.js";
 
 export function addSheet(app) {
@@ -178,6 +179,23 @@ export function unknownChooser(app) {
   for (const item of app._account?.items ?? []) {
     box.append(el("div", { class: "row" }, app._button(item.name, () => app._mapAndAdd(barcode, item.product_id))));
   }
+  const search = el("input", {
+    id: "ebag-map-search",
+    type: "search",
+    placeholder: "Search by name",
+    value: app._finder("map").query,
+    autocomplete: "off",
+  });
+  search.addEventListener("input", () => app._findLoad("map", search.value));
+  box.append(
+    el("label", { class: "sr-only", htmlFor: "ebag-map-search", textContent: "Search for the product" }),
+    el("div", { class: "row" }, search),
+    productFinder(app, "map", {
+      title: "Found",
+      actionLabel: "Map to this",
+      onPick: (item) => app._mapAndAdd(barcode, item.product_id),
+    })
+  );
   const id = el("input", { placeholder: "or a product ID, e.g. 414458", inputMode: "numeric" });
   box.append(
     el("div", { class: "row" }, id, app._button("Map", () => id.value && app._mapAndAdd(barcode, id.value), "primary")),
@@ -249,10 +267,15 @@ export function productCard(app) {
 
 /* The page: the confirmation sheet when a product is waiting, the scanner, add by ID. */
 export function scannerPage(app, keepVideo) {
+  return [...confirmationParts(app), scanCard(app, keepVideo), productCard(app)];
+}
+
+/* What the person has to decide about the product being added: its "how many?" sheet or the
+ * failure. The cart page shows them too, so a product chosen there is confirmed there. */
+export function confirmationParts(app) {
   const parts = [];
   if (app._add) parts.push(addSheet(app));
   const failure = failedCard(app);
   if (failure) parts.push(failure);
-  parts.push(scanCard(app, keepVideo), productCard(app));
   return parts;
 }

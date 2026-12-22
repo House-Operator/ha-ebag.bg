@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import logging
+from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
@@ -26,6 +27,7 @@ from .coordinator import EbagConfigEntry, EbagData, EbagDataUpdateCoordinator
 from .history import DATA_HISTORY
 from .images import ImageError, images_for
 from .order_import import is_importing
+from .search import SearchError, async_live_search, local_search, merge_results
 from .services import async_edit_barcode, async_map_barcode
 
 PANEL_URL_PATH = "ebag-scanner"
@@ -44,9 +46,12 @@ WS_FORGET_UNKNOWN = "ebag/forget_unknown"
 WS_KNOWN_PRODUCTS = "ebag/known_products"
 WS_MAP_BARCODE = "ebag/map_barcode"
 WS_EDIT_MAPPING = "ebag/edit_mapping"
+WS_SEARCH_PRODUCTS = "ebag/search_products"
 
 
 _LOGGER = logging.getLogger(__name__)
+
+MIN_LIVE_QUERY = 2
 
 # The fingerprint the panel was registered with; the open page compares it with its own.
 DATA_ASSETS_VERSION: HassKey[str] = HassKey("ebag_assets_version")
@@ -126,6 +131,7 @@ async def async_setup_frontend(hass: HomeAssistant) -> None:
         _ws_known_products,
         _ws_map_barcode,
         _ws_edit_mapping,
+        _ws_search_products,
     ):
         websocket_api.async_register_command(hass, command)
 
@@ -436,6 +442,56 @@ def _ws_known_products(
             offset=msg["offset"],
             limit=msg["limit"],
         ),
+    )
+
+
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): WS_SEARCH_PRODUCTS,
+        vol.Required("query"): vol.All(str, vol.Length(max=100)),
+        vol.Optional("live", default=False): bool,
+        vol.Optional("limit", default=20): vol.All(int, vol.Range(min=1, max=50)),
+    }
+)
+@websocket_api.async_response
+async def _ws_search_products(
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
+) -> None:
+    """Find products by name: the ones bought before, and with `live` also eBag's search.
+
+    The panel asks without `live` first, which answers from the saved history at once, and
+    then with it. If eBag's search cannot be reached the bought products are still
+    returned, with `live_error` saying why the rest is missing.
+    """
+    history = hass.data.get(DATA_HISTORY)
+    if history is None:
+        connection.send_error(msg["id"], "not_ready", "The order history is not loaded yet.")
+        return
+    query = " ".join(msg["query"].split())
+    limit = msg["limit"]
+    bought = local_search(history, hass.data[DATA_BARCODES], query, limit) if query else []
+    found: list[dict[str, Any]] = []
+    live_error: str | None = None
+    # One letter finds half the shop; eBag's search starts at two.
+    if msg["live"] and len(query) >= MIN_LIVE_QUERY:
+        try:
+            found = await async_live_search(hass, query, limit)
+        except SearchError as err:
+            _LOGGER.debug("eBag search failed: %s", err)
+            live_error = str(err)
+    for hit in found:
+        # Today's price of a product bought before is one more point of its price history.
+        if hit["price_eur"]:
+            history.observe(hit["product_id"], Decimal(hit["price_eur"]), only_known=True)
+    connection.send_result(
+        msg["id"],
+        {
+            "query": query,
+            "items": merge_results(bought, found, limit),
+            "bought": len(bought),
+            "live": msg["live"] and len(query) >= MIN_LIVE_QUERY,
+            "live_error": live_error,
+        },
     )
 
 

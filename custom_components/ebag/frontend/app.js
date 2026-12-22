@@ -9,6 +9,7 @@
 
 import { PAGE_SIZE } from "./lib/catalog.js";
 import { mappedMessage } from "./lib/mappings.js";
+import { SEARCH_DELAY_MS, canSearch, cleanQuery, newFinder } from "./lib/search.js";
 import { STATE, ScanFlow } from "./lib/scan-flow.js";
 import { DEFAULT_VIEW } from "./lib/cart-view.js";
 import { el } from "./components/dom.js";
@@ -29,7 +30,7 @@ import { formatQuantity, roundQuantity } from "./lib/format.js";
 import { barcodesPage } from "./pages/barcodes.js";
 import { cartCard } from "./pages/cart.js";
 import { overviewPage } from "./pages/overview.js";
-import { scannerPage } from "./pages/scanner.js";
+import { confirmationParts, scannerPage } from "./pages/scanner.js";
 import { STYLE } from "./styles.js";
 
 export class EbagApp extends HTMLElement {
@@ -77,6 +78,7 @@ export class EbagApp extends HTMLElement {
     this._productDraft = "";
     this._status = null; // {text, kind, action?: {label, run}}
     this._cartUi = { ...DEFAULT_VIEW }; // search, sort and filter of the cart page
+    this._finders = {}; // product searches by name ("cart", "map"): text, results, answer in flight
     this._view = "overview"; // "overview", "cart", "scanner" or "barcodes"
     this._mapDraft = { barcode: "", product: "" }; // the "map a barcode" form
     this._unknownDrafts = new Map(); // barcode -> product ID typed for it
@@ -587,6 +589,7 @@ export class EbagApp extends HTMLElement {
     this._leaveScanning();
     this._entryId = entryId;
     this._cartUi = { ...DEFAULT_VIEW };
+    this._finders = {};
     this._status = dropped
       ? { text: "Quantity changes that were not sent yet were discarded.", kind: "" }
       : null;
@@ -629,6 +632,53 @@ export class EbagApp extends HTMLElement {
         state.error = err.message || String(err);
       } finally {
         if (ticket === state.ticket) {
+          state.loading = false;
+          state.paint?.();
+        }
+      }
+    };
+    if (delay) state.timer = setTimeout(run, delay);
+    else run();
+  }
+
+  /* The state of the product search called `name`. */
+  _finder(name) {
+    return (this._finders[name] ??= newFinder());
+  }
+
+  /* Searches for products: first what was bought before (answered from the saved history
+   * at once), then eBag's own search too. Only the newest search is used, and eBag being
+   * out of reach leaves the first part on show. */
+  _findLoad(name, text, delay = SEARCH_DELAY_MS) {
+    const state = this._finder(name);
+    clearTimeout(state.timer);
+    const query = cleanQuery(text);
+    const ticket = ++state.ticket;
+    state.query = query;
+    state.error = null;
+    if (state.result?.query !== query) state.result = null;
+    if (!canSearch(query)) {
+      Object.assign(state, { result: null, loading: false });
+      state.paint?.();
+      return;
+    }
+    const run = async () => {
+      const stale = () => ticket !== state.ticket;
+      state.loading = true;
+      state.paint?.();
+      try {
+        const bought = await this._ws("ebag/search_products", { query });
+        if (stale()) return;
+        state.result = bought;
+        state.paint?.();
+        const found = await this._ws("ebag/search_products", { query, live: true });
+        if (stale()) return;
+        state.result = found;
+      } catch (err) {
+        if (stale()) return;
+        if (!state.result) state.error = err.message || String(err);
+      } finally {
+        if (!stale()) {
           state.loading = false;
           state.paint?.();
         }
@@ -1203,7 +1253,7 @@ export class EbagApp extends HTMLElement {
     }
     const page = {
       overview: () => overviewPage(this),
-      cart: () => [cartCard(this)],
+      cart: () => [...confirmationParts(this), cartCard(this)],
       scanner: () => scannerPage(this, keepVideo),
       barcodes: () => barcodesPage(this, keepVideo),
     }[this._view]();

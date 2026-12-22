@@ -1,5 +1,5 @@
 /*
- * eBag scanner panel: scan a barcode with the phone camera to add its product to the
+ * eBag cart panel: scan a barcode with the phone camera to add its product to the
  * cart, or map an unknown barcode to a product. Works in the Home Assistant app and in
  * a browser; the camera needs a secure (https) address.
  */
@@ -7,7 +7,31 @@
 const ZXING_URL = "/ebag_static/zxing.min.js";
 const FORMATS = ["ean_13", "ean_8", "upc_a", "upc_e", "code_128", "code_39", "itf", "qr_code"];
 const SAME_CODE_PAUSE_MS = 3000;
-const SCAN_INTERVAL_MS = 120;
+const FRAME_GAP_MS = 60;
+const HINT_AFTER_MS = 8000;
+// Barcodes are read best when each bar is a few pixels wide: small regions are enlarged
+// to about TARGET_WIDTH pixels (at most 3x), very large ones reduced to MAX_WIDTH.
+const TARGET_WIDTH = 1400;
+const MAX_WIDTH = 1600;
+const MAX_UPSCALE = 3;
+
+// The region of the picture that is searched, as fractions of its size. The camera view
+// draws the same region as its guide frame.
+const BAND = { x: 0.03, y: 0.3, w: 0.94, h: 0.4 };
+const FULL = { x: 0, y: 0, w: 1, h: 1 };
+// Live camera: one attempt per frame, cycling through these.
+const LIVE_PLANS = [
+  { ...BAND, angle: 0 },
+  { ...FULL, angle: 0 },
+  { ...BAND, angle: -3 },
+  { ...BAND, angle: 3 },
+];
+// A photo is read once, so try everything: the whole picture, three bands and small tilts.
+const PHOTO_PLANS = [0, -3, 3, -6, 6].flatMap((angle) =>
+  [FULL, { x: 0, y: 0.1, w: 1, h: 0.45 }, { x: 0, y: 0.3, w: 1, h: 0.4 }, { x: 0, y: 0.5, w: 1, h: 0.45 }].map(
+    (region) => ({ ...region, angle })
+  )
+);
 
 const STYLE = `
   :host { display: block; padding: 16px; max-width: 720px; margin: 0 auto;
@@ -16,7 +40,14 @@ const STYLE = `
   h2 { font-size: 16px; margin: 20px 0 8px; }
   .card { background: var(--card-background-color, #fff); border-radius: 12px; padding: 12px;
     box-shadow: var(--ha-card-box-shadow, 0 1px 3px rgba(0,0,0,.2)); margin-bottom: 12px; }
-  video { width: 100%; max-height: 50vh; background: #000; border-radius: 8px; object-fit: cover; }
+  .viewfinder { position: relative; overflow: hidden; border-radius: 8px; line-height: 0; background: #000; }
+  video { width: 100%; height: auto; display: block; }
+  .guide { position: absolute; left: 3%; top: 30%; width: 94%; height: 40%; box-sizing: border-box;
+    border: 2px solid rgba(255,255,255,.9); border-radius: 8px; pointer-events: none;
+    box-shadow: 0 0 0 9999px rgba(0,0,0,.3); transition: border-color .2s, box-shadow .2s; }
+  .guide.hit { border-color: #4caf50; box-shadow: 0 0 0 9999px rgba(46,125,50,.45); }
+  .live { font: 12px monospace; color: var(--secondary-text-color); margin: 6px 0; overflow-wrap: anywhere; }
+  .read { font-weight: 500; margin: 4px 0; overflow-wrap: anywhere; }
   .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin: 8px 0; }
   button, select, input { font: inherit; padding: 8px 12px; border-radius: 8px;
     border: 1px solid var(--divider-color, #ccc); background: var(--card-background-color, #fff);
@@ -37,7 +68,132 @@ const STYLE = `
   .item .meta { font-size: 13px; color: var(--secondary-text-color); overflow-wrap: anywhere; }
   .unavailable { color: var(--error-color, #b00020); font-weight: 500; }
   .hint { font-size: 13px; color: var(--secondary-text-color); }
+  .sheet { border: 2px solid var(--primary-color); }
+  input.qty { flex: 0 1 80px; min-width: 60px; text-align: center; }
+  button:disabled, input:disabled, select:disabled { opacity: .5; }
 `;
+
+function sizeOf(source) {
+  return source instanceof HTMLVideoElement
+    ? [source.videoWidth, source.videoHeight]
+    : [source.naturalWidth || source.width, source.naturalHeight || source.height];
+}
+
+function loadScript(url) {
+  if (window.ZXing) return Promise.resolve();
+  return new Promise((resolve, reject) => {
+    const script = document.createElement("script");
+    script.src = url;
+    script.onload = resolve;
+    script.onerror = () => reject(new Error(`Could not load the barcode decoder (${url})`));
+    document.head.appendChild(script);
+  });
+}
+
+/* Finds a barcode in a video frame or an image: crops the region of a plan, scales it to
+ * a size the decoder reads well, tilts it a little if the plan says so, and decodes it with
+ * the browser's own detector when there is one, then with ZXing. */
+class Decoder {
+  constructor(zxing, native) {
+    this._z = zxing;
+    this._native = native;
+    this._canvas = document.createElement("canvas");
+    this._ctx = this._canvas.getContext("2d", { willReadFrequently: true });
+    if (zxing) {
+      this._reader = new zxing.MultiFormatReader();
+      const hints = new Map();
+      hints.set(zxing.DecodeHintType.POSSIBLE_FORMATS, [
+        zxing.BarcodeFormat.EAN_13,
+        zxing.BarcodeFormat.EAN_8,
+        zxing.BarcodeFormat.UPC_A,
+        zxing.BarcodeFormat.UPC_E,
+        zxing.BarcodeFormat.CODE_128,
+        zxing.BarcodeFormat.CODE_39,
+        zxing.BarcodeFormat.ITF,
+        zxing.BarcodeFormat.QR_CODE,
+      ]);
+      hints.set(zxing.DecodeHintType.TRY_HARDER, true);
+      this._reader.setHints(hints);
+    }
+  }
+
+  static async create() {
+    let native = null;
+    if (window.BarcodeDetector) {
+      try {
+        const supported = await window.BarcodeDetector.getSupportedFormats();
+        const formats = FORMATS.filter((format) => supported.includes(format));
+        if (formats.length) native = new window.BarcodeDetector({ formats });
+      } catch (_) {
+        native = null;
+      }
+    }
+    let zxing = null;
+    let failure = null;
+    try {
+      await loadScript(ZXING_URL);
+      zxing = window.ZXing;
+    } catch (err) {
+      failure = err;
+    }
+    if (!native && !zxing) throw failure;
+    return new Decoder(zxing, native);
+  }
+
+  get name() {
+    return [this._native && "browser", this._z && "ZXing"].filter(Boolean).join(" + ");
+  }
+
+  _draw(source, plan) {
+    const [sw, sh] = sizeOf(source);
+    const cx = Math.round(plan.x * sw);
+    const cy = Math.round(plan.y * sh);
+    const cw = Math.max(1, Math.round(plan.w * sw));
+    const ch = Math.max(1, Math.round(plan.h * sh));
+    let scale = 1;
+    if (cw < TARGET_WIDTH) scale = Math.min(MAX_UPSCALE, TARGET_WIDTH / cw);
+    else if (cw > MAX_WIDTH) scale = MAX_WIDTH / cw;
+    const width = Math.round(cw * scale);
+    const height = Math.round(ch * scale);
+    const canvas = this._canvas;
+    canvas.width = width;
+    canvas.height = height;
+    const ctx = this._ctx;
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = "high";
+    ctx.fillStyle = "#fff";
+    ctx.fillRect(0, 0, width, height);
+    ctx.save();
+    ctx.translate(width / 2, height / 2);
+    ctx.rotate((plan.angle * Math.PI) / 180);
+    ctx.drawImage(source, cx, cy, cw, ch, -width / 2, -height / 2, width, height);
+    ctx.restore();
+    return canvas;
+  }
+
+  /* Returns {text, format, via} or null when this plan finds nothing. */
+  async decode(source, plan) {
+    const canvas = this._draw(source, plan);
+    if (this._native) {
+      const found = (await this._native.detect(canvas))[0];
+      if (found?.rawValue) return { text: found.rawValue, format: found.format, via: "browser" };
+    }
+    if (!this._z) return null;
+    const Z = this._z;
+    const bitmap = new Z.BinaryBitmap(new Z.HybridBinarizer(new Z.HTMLCanvasElementLuminanceSource(canvas)));
+    try {
+      const result = this._reader.decode(bitmap);
+      const format = Z.BarcodeFormat[result.getBarcodeFormat()]?.toLowerCase() ?? "unknown";
+      return { text: result.getText(), format, via: "ZXing" };
+    } catch (err) {
+      // "Nothing found" comes as one of three exception types.
+      if (err instanceof Z.NotFoundException || err instanceof Z.ChecksumException || err instanceof Z.FormatException) {
+        return null;
+      }
+      throw err;
+    }
+  }
+}
 
 class EbagScanner extends HTMLElement {
   constructor() {
@@ -46,13 +202,24 @@ class EbagScanner extends HTMLElement {
     this._overview = null;
     this._entryId = null;
     this._stream = null;
-    this._timer = null;
-    this._detector = null;
+    this._decoder = null;
+    this._read = null; // {code, format}: the last barcode the camera or a photo gave
+    this._liveEl = null;
+    this._readEl = null;
+    this._guideEl = null;
+    this._tick = 0;
+    this._frames = 0;
+    this._quietSince = 0;
     this._lastCode = "";
     this._lastTime = 0;
     this._busy = false;
     this._pendingMap = null; // {product_id, name}: the next scan maps to this product
     this._unknown = null; // barcode waiting for a product
+    this._add = null; // {product, quantity, inCart, barcode, note}: the "how many?" sheet
+    this._working = false; // a change or refresh is running
+    this._syncedAt = null;
+    this._codeDraft = "";
+    this._productDraft = "";
     this._status = null; // {text, kind}
     this.attachShadow({ mode: "open" });
   }
@@ -73,15 +240,20 @@ class EbagScanner extends HTMLElement {
 
   // ---- data -------------------------------------------------------------
 
+  _ws(type, data = {}) {
+    return this._hass.callWS({ type, ...data });
+  }
+
   async _load() {
     try {
-      this._overview = await this._hass.callWS({ type: "ebag/overview" });
+      this._overview = await this._ws("ebag/overview");
     } catch (err) {
       this._setStatus(`Could not load the data: ${err.message || err}`, "error");
       return;
     }
     const ids = this._overview.accounts.map((a) => a.entry_id);
     if (!ids.includes(this._entryId)) this._entryId = ids[0] ?? null;
+    this._syncedAt = new Date();
     this._render();
   }
 
@@ -100,13 +272,117 @@ class EbagScanner extends HTMLElement {
     return result.response ?? {};
   }
 
+  /* Runs a change with the controls disabled; an error becomes the status message. */
+  async _act(action) {
+    this._working = true;
+    this._render();
+    try {
+      await action();
+    } catch (err) {
+      this._status = { text: err.message || String(err), kind: "error" };
+    } finally {
+      this._working = false;
+      this._render();
+    }
+  }
+
+  /* Fetches the account from eBag right now (not the coordinator's cached copy). */
+  async _fetchAccount() {
+    const account = this._account;
+    const fresh = await this._ws("ebag/refresh", { entry_id: account.entry_id });
+    const index = this._overview.accounts.findIndex((a) => a.entry_id === fresh.entry_id);
+    if (index >= 0) this._overview.accounts[index] = fresh;
+    this._syncedAt = new Date();
+  }
+
+  _sync() {
+    return this._act(async () => {
+      await this._fetchAccount();
+      this._status = { text: "Cart refreshed from eBag.", kind: "ok" };
+    });
+  }
+
+  /* Calls a cart action on the chosen account, then re-reads the cart from eBag. */
+  _cartAction(service, data, okText) {
+    return this._act(async () => {
+      await this._call(service, { device_id: this._account.device_id, ...data }, { response: false });
+      await this._fetchAccount();
+      this._status = { text: okText, kind: "ok" };
+    });
+  }
+
+  _setQuantity(item, raw) {
+    const quantity = Number(String(raw).replace(",", "."));
+    if (!Number.isFinite(quantity) || quantity < 0) {
+      this._setStatus("Enter a quantity of 0 or more.", "error");
+      return;
+    }
+    if (quantity === 0) return this._remove(item);
+    if (quantity === item.quantity) return undefined;
+    return this._cartAction(
+      "set_cart_quantity",
+      { product_id: item.product_id, quantity },
+      `${item.name}: quantity set to ${quantity}.`
+    );
+  }
+
+  _remove(item) {
+    return this._cartAction("remove_from_cart", { product_id: item.product_id }, `Removed ${item.name}.`);
+  }
+
+  _clear() {
+    if (!window.confirm("Remove every product from this cart?")) return undefined;
+    return this._cartAction("clear_cart", {}, "The cart is empty.");
+  }
+
+  // ---- adding -----------------------------------------------------------
+
+  /* Looks a product up and opens the "how many?" sheet for it. */
+  async _openAdd(productId, { barcode = null, note = null } = {}) {
+    const account = this._account;
+    if (!account?.device_id) throw new Error("Choose an eBag account first.");
+    const product = await this._ws("ebag/product", {
+      entry_id: account.entry_id,
+      product_id: Number(productId),
+    });
+    const line = account.items.find((item) => item.product_id === product.product_id);
+    this._add = { product, barcode, note, quantity: "1", inCart: line?.quantity ?? 0 };
+    this._unknown = null;
+    this._status = null;
+    this._render();
+    this.shadowRoot.querySelector(".sheet")?.scrollIntoView({ block: "nearest", behavior: "smooth" });
+  }
+
+  _closeAdd() {
+    this._add = null;
+    this._lastTime = Date.now(); // do not re-read the barcode that is still in front of the camera
+    this._render();
+  }
+
+  _confirmAdd() {
+    const { product, quantity } = this._add;
+    const amount = Number(String(quantity).replace(",", "."));
+    if (!Number.isFinite(amount) || amount <= 0) {
+      this._setStatus("Enter a quantity above 0.", "error");
+      return undefined;
+    }
+    this._add = null;
+    this._lastTime = Date.now();
+    return this._cartAction(
+      "add_to_cart",
+      { product_id: product.product_id, quantity: amount },
+      `Added ${amount} × ${product.name}.`
+    );
+  }
+
   // ---- scanning ---------------------------------------------------------
 
-  async _onCode(raw) {
+  async _onCode(raw, format = "") {
     const code = String(raw).trim();
     const now = Date.now();
-    if (!code || this._busy) return;
+    if (!code || this._busy || this._add || this._working) return;
     if (code === this._lastCode && now - this._lastTime < SAME_CODE_PAUSE_MS) return;
+    this._setRead(code, format);
     this._lastCode = code;
     this._lastTime = now;
     this._busy = true;
@@ -125,29 +401,31 @@ class EbagScanner extends HTMLElement {
       this._pendingMap = null;
       return;
     }
-    const account = this._account;
-    if (!account?.device_id) throw new Error("Choose an eBag account first.");
-    const result = await this._call("scan_barcode", { barcode: code, device_id: account.device_id });
-    if (result.status === "added") {
-      this._unknown = null;
-      this._setStatus(`Added ${result.name} (${code})`, "ok");
-      setTimeout(() => this._load(), 2000); // the cart refreshes in the background
-    } else {
-      this._unknown = result.barcode;
+    const found = await this._ws("ebag/lookup_barcode", { barcode: code });
+    if (!found.mapping) {
+      this._unknown = found.barcode;
       this._setStatus(`${code} is not mapped yet. Choose its product below.`, "");
+      return;
     }
+    await this._openAdd(found.mapping.product_id, { barcode: found.barcode });
   }
 
   async _map(barcode, productId) {
     const result = await this._call("map_barcode", { barcode, product_id: Number(productId) });
     this._unknown = null;
-    this._setStatus(`Mapped ${result.barcode} to ${result.name}`, "ok");
+    this._status = { text: `Mapped ${result.barcode} to ${result.name}`, kind: "ok" };
     await this._load();
+    return result;
+  }
+
+  async _mapAndAdd(barcode, productId) {
+    const result = await this._map(barcode, productId);
+    await this._openAdd(productId, { barcode: result.barcode, note: `Mapped ${result.barcode} to this product.` });
   }
 
   async _unmap(barcode) {
     await this._call("unmap_barcode", { barcode });
-    this._setStatus(`Removed ${barcode}`, "ok");
+    this._status = { text: `Removed ${barcode}`, kind: "ok" };
     await this._load();
   }
 
@@ -156,108 +434,154 @@ class EbagScanner extends HTMLElement {
   async _startCamera() {
     if (!window.isSecureContext || !navigator.mediaDevices?.getUserMedia) {
       this._setStatus(
-        "The camera needs a secure connection. Open Home Assistant through its https address.",
+        "The camera needs a secure connection. Open Home Assistant through its https address, or use Take photo.",
         "error"
       );
       return;
     }
+    this._setStatus("Starting the camera…", "");
     try {
-      this._detector = await this._createDetector();
+      this._decoder ??= await Decoder.create();
+    } catch (err) {
+      this._setStatus(err.message || String(err), "error");
+      return;
+    }
+    try {
       this._stream = await navigator.mediaDevices.getUserMedia({
-        video: { facingMode: { ideal: "environment" } },
+        video: { facingMode: { ideal: "environment" }, width: { ideal: 1920 }, height: { ideal: 1080 } },
         audio: false,
       });
     } catch (err) {
       const denied = err && (err.name === "NotAllowedError" || err.name === "SecurityError");
       this._setStatus(
         denied
-          ? "Camera access was denied. Allow it for the Home Assistant app in the phone's settings."
+          ? "Camera access was denied. Allow it for the Home Assistant app in the phone's settings, or use Take photo."
           : `Could not start the camera: ${err.message || err}`,
         "error"
       );
       return;
     }
+    await this._focusContinuously();
+    this._status = null;
+    this._tick = 0;
+    this._frames = 0;
+    this._quietSince = Date.now();
     this._render();
     const video = this.shadowRoot.querySelector("video");
     video.srcObject = this._stream;
     await video.play();
-    this._timer = setInterval(() => this._scanFrame(video), SCAN_INTERVAL_MS);
+    this._loop(video, this._stream);
+  }
+
+  async _focusContinuously() {
+    const track = this._stream?.getVideoTracks()[0];
+    try {
+      if (track?.getCapabilities?.().focusMode?.includes("continuous")) {
+        await track.applyConstraints({ advanced: [{ focusMode: "continuous" }] });
+      }
+    } catch (_) {
+      // not every camera lets the page choose the focus mode
+    }
   }
 
   _stopCamera() {
-    if (this._timer) clearInterval(this._timer);
-    this._timer = null;
     this._stream?.getTracks().forEach((track) => track.stop());
     this._stream = null;
+    this._liveEl = null;
+    this._guideEl = null;
   }
 
-  async _createDetector() {
-    if (window.BarcodeDetector) {
-      const supported = await window.BarcodeDetector.getSupportedFormats();
-      const formats = FORMATS.filter((format) => supported.includes(format));
-      if (formats.length) {
-        const detector = new window.BarcodeDetector({ formats });
-        return async (video) => (await detector.detect(video))[0]?.rawValue ?? null;
-      }
+  async _loop(video, stream) {
+    // `stream` identifies this run: stopping or restarting the camera ends the loop.
+    while (this._stream === stream) {
+      await this._scanFrame(video);
+      await new Promise((resolve) => setTimeout(resolve, FRAME_GAP_MS));
     }
-    // Safari and the iOS app have no BarcodeDetector: decode the frames with ZXing.
-    await this._loadScript(ZXING_URL);
-    const Z = window.ZXing;
-    const reader = new Z.MultiFormatReader();
-    const hints = new Map();
-    hints.set(Z.DecodeHintType.POSSIBLE_FORMATS, [
-      Z.BarcodeFormat.EAN_13,
-      Z.BarcodeFormat.EAN_8,
-      Z.BarcodeFormat.UPC_A,
-      Z.BarcodeFormat.UPC_E,
-      Z.BarcodeFormat.CODE_128,
-      Z.BarcodeFormat.CODE_39,
-      Z.BarcodeFormat.ITF,
-      Z.BarcodeFormat.QR_CODE,
-    ]);
-    hints.set(Z.DecodeHintType.TRY_HARDER, true);
-    reader.setHints(hints);
-    const canvas = document.createElement("canvas");
-    const context = canvas.getContext("2d", { willReadFrequently: true });
-    return async (video) => {
-      if (!video.videoWidth) return null;
-      canvas.width = video.videoWidth;
-      canvas.height = video.videoHeight;
-      context.drawImage(video, 0, 0);
-      const bitmap = new Z.BinaryBitmap(
-        new Z.HybridBinarizer(new Z.HTMLCanvasElementLuminanceSource(canvas))
-      );
-      try {
-        return reader.decode(bitmap).getText();
-      } catch (err) {
-        if (err instanceof Z.NotFoundException) return null;
-        throw err;
-      }
-    };
-  }
-
-  _loadScript(url) {
-    if (window.ZXing) return Promise.resolve();
-    return new Promise((resolve, reject) => {
-      const script = document.createElement("script");
-      script.src = url;
-      script.onload = resolve;
-      script.onerror = () => reject(new Error("Could not load the barcode decoder"));
-      document.head.appendChild(script);
-    });
   }
 
   async _scanFrame(video) {
-    if (this._scanning || this._busy) return;
-    this._scanning = true;
+    if (this._busy || this._add || this._working || !video.videoWidth) return;
+    const plan = LIVE_PLANS[this._tick++ % LIVE_PLANS.length];
+    const started = performance.now();
+    let found = null;
+    let failure = null;
     try {
-      const code = await this._detector(video);
-      if (code) await this._onCode(code);
-    } catch (_) {
-      // a frame that cannot be decoded is skipped
-    } finally {
-      this._scanning = false;
+      found = await this._decoder.decode(video, plan);
+    } catch (err) {
+      failure = err;
     }
+    this._frames++;
+    const ms = Math.round(performance.now() - started);
+    const quiet = Date.now() - this._quietSince;
+    let text = `${video.videoWidth}×${video.videoHeight} · ${this._decoder.name} · ${this._frames} tries · ${ms} ms`;
+    if (failure) text += ` · error: ${failure.message || failure}`;
+    else if (!found && quiet > HINT_AFTER_MS) {
+      text += " · Nothing read yet. Hold the barcode inside the frame, 15–25 cm away, flat and in focus, or use Take photo.";
+    }
+    this._setLive(text);
+    if (found) {
+      this._quietSince = Date.now();
+      this._flash();
+      await this._onCode(found.text, found.format);
+    }
+  }
+
+  // ---- photo ------------------------------------------------------------
+
+  async _scanPhoto(file) {
+    this._setStatus("Reading the photo…", "");
+    try {
+      this._decoder ??= await Decoder.create();
+      const url = URL.createObjectURL(file);
+      const image = new Image();
+      try {
+        image.src = url;
+        await image.decode(); // applies the photo's orientation
+        for (const plan of PHOTO_PLANS) {
+          const found = await this._decoder.decode(image, plan);
+          if (found) {
+            this._lastCode = "";
+            this._flash();
+            await this._onCode(found.text, found.format);
+            return;
+          }
+          await new Promise((resolve) => setTimeout(resolve)); // keep the page responsive
+        }
+      } finally {
+        URL.revokeObjectURL(url);
+      }
+      this._setStatus(
+        "No barcode found in the photo. Move closer so the barcode fills most of the picture width, keep it sharp and flat, and try again.",
+        "error"
+      );
+    } catch (err) {
+      this._setStatus(`Could not read the photo: ${err.message || err}`, "error");
+    }
+  }
+
+  // ---- live feedback ----------------------------------------------------
+
+  _setLive(text) {
+    if (this._liveEl) this._liveEl.textContent = text;
+  }
+
+  _setRead(code, format) {
+    this._read = { code, format };
+    if (this._readEl) this._readEl.textContent = this._readText();
+  }
+
+  _readText() {
+    if (!this._read) return "Nothing read yet.";
+    const format = this._read.format ? ` (${this._read.format.toUpperCase().replace("_", "-")})` : "";
+    return `Last read: ${this._read.code}${format}`;
+  }
+
+  _flash() {
+    navigator.vibrate?.(60);
+    const guide = this._guideEl;
+    if (!guide) return;
+    guide.classList.add("hit");
+    setTimeout(() => guide.classList.remove("hit"), 700);
   }
 
   // ---- rendering --------------------------------------------------------
@@ -278,8 +602,20 @@ class EbagScanner extends HTMLElement {
     return el;
   }
 
-  _button(label, onClick, cls = "") {
-    return this._el("button", { class: cls, type: "button", textContent: label, onclick: onClick });
+  /* A button; disabled while a change runs, unless `always` (cancel, stop camera). */
+  _button(label, onClick, cls = "", always = false) {
+    return this._el("button", {
+      class: cls,
+      type: "button",
+      textContent: label,
+      disabled: this._working && !always,
+      onclick: () => {
+        const result = onClick();
+        if (result && typeof result.catch === "function") {
+          result.catch((err) => this._setStatus(err.message || String(err), "error"));
+        }
+      },
+    });
   }
 
   _render() {
@@ -287,7 +623,7 @@ class EbagScanner extends HTMLElement {
     const keepVideo = this._stream ? this.shadowRoot.querySelector("video") : null;
     const root = this.shadowRoot;
     root.replaceChildren(this._el("style", { textContent: STYLE }));
-    root.append(this._el("h1", { textContent: "eBag scanner" }));
+    root.append(this._el("h1", { textContent: "eBag cart" }));
 
     if (!this._overview) {
       root.append(this._el("div", { class: "status", textContent: this._status?.text ?? "Loading…" }));
@@ -297,39 +633,127 @@ class EbagScanner extends HTMLElement {
       root.append(this._el("div", { class: "status", textContent: "No eBag account is loaded." }));
       return;
     }
-    root.append(this._scanCard(keepVideo), this._cartCard(), this._mappingsCard());
+    root.append(this._headerCard());
+    if (this._status) {
+      root.append(this._el("div", { class: `status ${this._status.kind || ""}`, textContent: this._status.text }));
+    }
+    if (this._add) root.append(this._addSheet());
+    root.append(this._scanCard(keepVideo), this._productCard(), this._cartCard(), this._mappingsCard());
     // Moving a video element in the DOM pauses it.
     keepVideo?.play().catch(() => {});
   }
 
-  _scanCard(keepVideo) {
+  _headerCard() {
     const card = this._el("div", { class: "card" });
     const accounts = this._overview.accounts;
-    if (accounts.length > 1) {
-      const select = this._el("select", {
-        onchange: (ev) => {
-          this._entryId = ev.target.value;
-          this._render();
-        },
-      });
-      for (const a of accounts) {
-        select.append(
-          this._el("option", { value: a.entry_id, textContent: a.title, selected: a.entry_id === this._entryId })
-        );
-      }
-      card.append(this._el("div", { class: "row" }, select));
+    const select = this._el("select", {
+      disabled: this._working,
+      onchange: (ev) => {
+        this._entryId = ev.target.value;
+        this._add = null;
+        this._status = null;
+        this._sync();
+      },
+    });
+    for (const a of accounts) {
+      select.append(
+        this._el("option", { value: a.entry_id, textContent: a.title, selected: a.entry_id === this._entryId })
+      );
     }
+    const synced = this._syncedAt ? `Updated ${this._syncedAt.toLocaleTimeString()}` : "";
+    card.append(
+      this._el("div", { class: "row" }, this._el("label", { textContent: "eBag account" }), select),
+      this._el(
+        "div",
+        { class: "row" },
+        this._button(this._working ? "Working…" : "Refresh from eBag", () => this._sync(), "primary"),
+        this._el("span", { class: "hint", textContent: synced })
+      )
+    );
+    return card;
+  }
+
+  _addSheet() {
+    const { product, quantity, inCart, barcode, note } = this._add;
+    const card = this._el("div", { class: "card sheet" });
+    const meta = [product.price_eur ? `${product.price_eur} EUR` : null, product.unit_weight_text]
+      .filter(Boolean)
+      .join(" · ");
+    const info = this._el("div", { class: "info" },
+      this._el("div", { class: "name", textContent: `${product.product_id} · ${product.name}` }),
+      this._el("div", { class: "meta", textContent: meta })
+    );
+    if (!product.available) {
+      info.append(this._el("div", { class: "unavailable", textContent: "Currently not available at eBag" }));
+    }
+    if (inCart) info.append(this._el("div", { class: "meta", textContent: `Already in the cart: ${inCart}` }));
+    if (barcode) info.append(this._el("div", { class: "meta", textContent: `Barcode ${barcode}` }));
+    if (note) info.append(this._el("div", { class: "meta", textContent: note }));
+    const image = product.image_url
+      ? this._el("img", { src: product.image_url, alt: "", referrerPolicy: "no-referrer" })
+      : this._el("div", { class: "noimg" });
+
+    const input = this._el("input", {
+      type: "text",
+      inputMode: "decimal",
+      value: String(quantity),
+      oninput: (ev) => {
+        this._add.quantity = ev.target.value;
+      },
+    });
+    input.addEventListener("keydown", (ev) => ev.key === "Enter" && this._confirmAdd());
+    const step = (delta) => () => {
+      const current = Number(String(this._add.quantity).replace(",", ".")) || 0;
+      this._add.quantity = String(Math.max(1, Math.round((current + delta) * 100) / 100));
+      this._render();
+    };
+    card.append(
+      this._el("div", { class: "item" }, image, info),
+      this._el("h2", { textContent: "How many?" }),
+      this._el("div", { class: "row" }, this._button("−", step(-1)), input, this._button("+", step(1))),
+      this._el(
+        "div",
+        { class: "row" },
+        this._button("Add to cart", () => this._confirmAdd(), "primary"),
+        this._button("Cancel", () => this._closeAdd(), "", true)
+      )
+    );
+    return card;
+  }
+
+  _scanCard(keepVideo) {
+    const card = this._el("div", { class: "card" }, this._el("h2", { textContent: "Scan a barcode" }));
 
     if (this._stream) {
       const video = keepVideo ?? this._el("video", { playsInline: true, muted: true, autoplay: true });
       video.setAttribute("playsinline", "");
-      card.append(video, this._el("div", { class: "row" }, this._button("Stop camera", () => {
-        this._stopCamera();
-        this._render();
-      })));
+      this._guideEl = this._el("div", { class: "guide" });
+      this._liveEl = this._el("div", { class: "live", textContent: "Starting…" });
+      card.append(
+        this._el("div", { class: "viewfinder" }, video, this._guideEl),
+        this._liveEl,
+        this._el("div", { class: "row" }, this._button("Stop camera", () => {
+          this._stopCamera();
+          this._render();
+        }, "", true))
+      );
     } else {
       card.append(this._el("div", { class: "row" }, this._button("Start camera", () => this._startCamera(), "primary")));
     }
+
+    const photo = this._el("input", { type: "file", accept: "image/*" });
+    photo.setAttribute("capture", "environment");
+    photo.hidden = true;
+    photo.addEventListener("change", () => {
+      const file = photo.files?.[0];
+      photo.value = "";
+      if (file) this._scanPhoto(file);
+    });
+    this._readEl = this._el("div", { class: "read", textContent: this._readText() });
+    card.append(
+      this._el("div", { class: "row" }, this._button("Take photo", () => photo.click()), photo),
+      this._readEl
+    );
 
     if (this._pendingMap) {
       card.append(
@@ -337,37 +761,69 @@ class EbagScanner extends HTMLElement {
         this._el("div", { class: "row" }, this._button("Cancel", () => {
           this._pendingMap = null;
           this._render();
-        }))
+        }, "", true))
       );
     }
 
-    const input = this._el("input", { placeholder: "Type or scan a barcode", inputMode: "numeric" });
+    const input = this._el("input", {
+      placeholder: "Type or scan a barcode",
+      inputMode: "numeric",
+      value: this._codeDraft,
+      oninput: (ev) => {
+        this._codeDraft = ev.target.value;
+      },
+    });
     const submit = () => {
       const value = input.value.trim();
       input.value = "";
+      this._codeDraft = "";
       this._lastCode = ""; // a typed code is always intended
       this._onCode(value);
     };
     input.addEventListener("keydown", (ev) => ev.key === "Enter" && submit());
     card.append(this._el("div", { class: "row" }, input, this._button("Use", submit)));
 
-    if (this._status) {
-      card.append(this._el("div", { class: `status ${this._status.kind || ""}`, textContent: this._status.text }));
-    }
     if (this._unknown) card.append(this._unknownChooser());
     return card;
   }
 
   _unknownChooser() {
-    const box = this._el("div", {}, this._el("h2", { textContent: `Map ${this._unknown} to:` }));
+    const barcode = this._unknown;
+    const box = this._el("div", {}, this._el("h2", { textContent: `Map ${barcode} to:` }));
     for (const item of this._account?.items ?? []) {
-      box.append(this._el("div", { class: "row" }, this._button(item.name, () => this._guard(() => this._map(this._unknown, item.product_id)))));
+      box.append(this._el("div", { class: "row" }, this._button(item.name, () => this._mapAndAdd(barcode, item.product_id))));
     }
     const id = this._el("input", { placeholder: "or a product ID, e.g. 414458", inputMode: "numeric" });
     box.append(
-      this._el("div", { class: "row" }, id, this._button("Map", () => id.value && this._guard(() => this._map(this._unknown, id.value)), "primary"))
+      this._el("div", { class: "row" }, id, this._button("Map", () => id.value && this._mapAndAdd(barcode, id.value), "primary")),
+      this._el("div", { class: "row" }, this._button("Ignore", () => {
+        this._unknown = null;
+        this._render();
+      }, "", true))
     );
     return box;
+  }
+
+  _productCard() {
+    const input = this._el("input", {
+      placeholder: "Product ID, e.g. 414458",
+      inputMode: "numeric",
+      value: this._productDraft,
+      oninput: (ev) => {
+        this._productDraft = ev.target.value;
+      },
+    });
+    const lookup = () => {
+      const id = this._productDraft.trim();
+      if (!/^\d+$/.test(id)) return this._setStatus("A product ID is a number.", "error");
+      this._productDraft = "";
+      return this._act(() => this._openAdd(id));
+    };
+    input.addEventListener("keydown", (ev) => ev.key === "Enter" && lookup());
+    return this._el("div", { class: "card" },
+      this._el("h2", { textContent: "Add a product by ID" }),
+      this._el("div", { class: "row" }, input, this._button("Find", lookup))
+    );
   }
 
   _cartCard() {
@@ -375,26 +831,52 @@ class EbagScanner extends HTMLElement {
     const card = this._el("div", { class: "card" }, this._el("h2", { textContent: `Cart (${account.items.length})` }));
     if (account.total_eur) card.append(this._el("div", { class: "hint", textContent: `Total ${account.total_eur} EUR` }));
     if (!account.items.length) card.append(this._el("div", { class: "hint", textContent: "The cart is empty." }));
-    for (const item of account.items) {
-      const meta = [`${item.quantity} × ${item.unit_price_eur ?? "?"} EUR`, item.unit_weight_text].filter(Boolean).join(" · ");
-      const info = this._el("div", { class: "info" },
-        this._el("div", { class: "name", textContent: `${item.product_id} · ${item.name}` }),
-        this._el("div", { class: "meta", textContent: meta }),
-        this._el("div", { class: "meta", textContent: item.barcode ? `Barcode ${item.barcodes.join(", ")}` : "No barcode" })
-      );
-      if (!item.available) info.append(this._el("div", { class: "unavailable", textContent: "Not available" }));
-      const image = item.image_url
-        ? this._el("img", { src: item.image_url, alt: "", loading: "lazy", referrerPolicy: "no-referrer" })
-        : this._el("div", { class: "noimg" });
-      card.append(this._el("div", { class: "item" }, image, info, this._button(item.barcode ? "Add code" : "Scan code", () => {
+    for (const item of account.items) card.append(this._cartLine(item));
+    if (account.items.length) {
+      card.append(this._el("div", { class: "row" }, this._button("Clear cart", () => this._clear(), "danger")));
+    }
+    return card;
+  }
+
+  _cartLine(item) {
+    const meta = [`${item.unit_price_eur ?? "?"} EUR each`, item.line_total_eur ? `${item.line_total_eur} EUR` : null, item.unit_weight_text]
+      .filter(Boolean)
+      .join(" · ");
+    const info = this._el("div", { class: "info" },
+      this._el("div", { class: "name", textContent: `${item.product_id} · ${item.name}` }),
+      this._el("div", { class: "meta", textContent: meta }),
+      this._el("div", { class: "meta", textContent: item.barcode ? `Barcode ${item.barcodes.join(", ")}` : "No barcode" })
+    );
+    if (!item.available) info.append(this._el("div", { class: "unavailable", textContent: "Not available" }));
+    const image = item.image_url
+      ? this._el("img", { src: item.image_url, alt: "", loading: "lazy", referrerPolicy: "no-referrer" })
+      : this._el("div", { class: "noimg" });
+
+    const quantity = this._el("input", {
+      class: "qty",
+      type: "text",
+      inputMode: "decimal",
+      value: String(item.quantity),
+      disabled: this._working,
+    });
+    quantity.addEventListener("change", () => this._setQuantity(item, quantity.value));
+    const controls = this._el(
+      "div",
+      { class: "row" },
+      this._button("−", () => this._setQuantity(item, item.quantity - 1)),
+      quantity,
+      this._button("+", () => this._setQuantity(item, item.quantity + 1)),
+      this._button("Remove", () => this._remove(item), "danger"),
+      this._button(item.barcode ? "Add code" : "Scan code", () => {
         this._pendingMap = { product_id: item.product_id, name: item.name };
         this._unknown = null;
         this._status = null;
         this._render();
         if (!this._stream) this._startCamera();
-      })));
-    }
-    return card;
+      })
+    );
+    info.append(controls);
+    return this._el("div", { class: "item" }, image, info);
   }
 
   _mappingsCard() {
@@ -407,18 +889,10 @@ class EbagScanner extends HTMLElement {
           this._el("div", { class: "name", textContent: m.name }),
           this._el("div", { class: "meta", textContent: `${m.barcode} → product ${m.product_id}` })
         ),
-        this._button("Remove", () => this._guard(() => this._unmap(m.barcode)), "danger")
+        this._button("Remove", () => this._unmap(m.barcode), "danger")
       ));
     }
     return card;
-  }
-
-  async _guard(action) {
-    try {
-      await action();
-    } catch (err) {
-      this._setStatus(err.message || String(err), "error");
-    }
   }
 }
 

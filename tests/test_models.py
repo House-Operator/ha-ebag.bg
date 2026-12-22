@@ -1,0 +1,81 @@
+"""Tests for response parsing."""
+
+from __future__ import annotations
+
+from datetime import date
+from decimal import Decimal
+
+import pytest
+
+from custom_components.ebag.api import Cart, EbagParseError, OrderSummary, Profile
+
+from .conftest import load_fixture
+
+
+def test_profile() -> None:
+    profile = Profile.from_api(load_fixture("profile.json"))
+
+    assert profile.user_id == 4242
+    assert profile.is_authenticated is True
+    assert profile.email == "jane.doe@example.com"
+    assert profile.avatar_url == "https://lh3.googleusercontent.com/a/example=s99-c"
+    assert profile.order_count == 7
+    assert profile.has_delivery_subscription is True
+    assert profile.unseen_notifications == 2
+
+
+def test_anonymous_profile_has_no_identity() -> None:
+    profile = Profile.from_api(load_fixture("profile_anonymous.json"))
+
+    assert profile.is_authenticated is False
+    assert profile.user_id is None
+    assert profile.avatar_url is None
+
+
+@pytest.mark.parametrize("raw", [None, [], {}, {"user": []}])
+def test_profile_rejects_wrong_shape(raw: object) -> None:
+    with pytest.raises(EbagParseError):
+        Profile.from_api(raw)
+
+
+def test_order() -> None:
+    order = OrderSummary.from_api(load_fixture("orders.json")["results"][0])
+
+    assert order.order_id == "order-b"
+    assert order.shipping_date == date(2026, 12, 10)
+    assert order.time_slot == "от 13:00 до 14:00"
+    assert order.total_eur == Decimal("45.10")
+
+
+def test_order_tolerates_missing_optional_fields() -> None:
+    order = OrderSummary.from_api(
+        {"encrypted_id": "x", "shipping_date": "garbage", "final_amount_eur": "n/a"}
+    )
+
+    assert order.shipping_date is None
+    assert order.total_eur is None
+    assert order.time_slot is None
+
+
+def test_order_requires_an_id() -> None:
+    with pytest.raises(EbagParseError):
+        OrderSummary.from_api({"shipping_date": "2026-12-10"})
+
+
+def test_cart_with_items() -> None:
+    cart = Cart.from_api(load_fixture("cart_filled.json"))
+
+    assert cart.item_count == 3
+    assert cart.total_eur == Decimal("12.50")
+
+
+def test_empty_cart_has_no_total() -> None:
+    cart = Cart.from_api(load_fixture("cart_empty.json"))
+
+    assert cart.item_count == 0
+    assert cart.total_eur is None
+
+
+def test_cart_requires_items() -> None:
+    with pytest.raises(EbagParseError):
+        Cart.from_api({"id": 1})

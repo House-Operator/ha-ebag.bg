@@ -1,0 +1,160 @@
+"""Tests for the API client, run against a fake eBag site."""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from datetime import date
+from unittest.mock import AsyncMock
+
+import aiohttp
+import pytest
+
+from custom_components.ebag.api import (
+    Credentials,
+    EbagApiError,
+    EbagAuthError,
+    EbagClient,
+    EbagConnectionError,
+    EbagParseError,
+)
+
+from .conftest import EMAIL, OTP_SECRET, PASSWORD
+
+pytestmark = pytest.mark.usefixtures("socket_enabled")
+
+
+def _client(
+    session: aiohttp.ClientSession,
+    base_url: str,
+    clock: Callable[[], float],
+    *,
+    password: str = PASSWORD,
+    otp_secret: str | None = None,
+    **kwargs: object,
+) -> EbagClient:
+    return EbagClient(
+        session,
+        Credentials(EMAIL, password, otp_secret),
+        base_url=base_url,
+        clock=clock,
+        **kwargs,  # type: ignore[arg-type]
+    )
+
+
+async def test_login_returns_and_stores_the_session(fake_ebag, http_session, clock) -> None:
+    _, url = fake_ebag
+    store = AsyncMock()
+    client = _client(http_session, url, clock, store=store)
+
+    session_id = await client.async_login()
+
+    assert session_id == "session-1" == client.session_id
+    store.async_save.assert_awaited_once_with("session-1")
+
+
+async def test_wrong_password_is_an_auth_error(fake_ebag, http_session, clock) -> None:
+    _, url = fake_ebag
+
+    with pytest.raises(EbagAuthError):
+        await _client(http_session, url, clock, password="nope").async_login()
+
+
+async def test_login_sends_the_generated_one_time_password(fake_ebag, http_session, clock) -> None:
+    site, url = fake_ebag
+    site.otp_secret = OTP_SECRET
+
+    assert await _client(http_session, url, clock, otp_secret=OTP_SECRET).async_login()
+
+
+@pytest.mark.parametrize("secret", [None, "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ"])
+async def test_missing_or_wrong_secret_is_an_auth_error(
+    fake_ebag, http_session, clock, secret: str | None
+) -> None:
+    site, url = fake_ebag
+    site.otp_secret = OTP_SECRET
+
+    with pytest.raises(EbagAuthError):
+        await _client(http_session, url, clock, otp_secret=secret).async_login()
+
+
+async def test_profile_signs_in_when_there_is_no_session(fake_ebag, http_session, clock) -> None:
+    site, url = fake_ebag
+
+    profile = await _client(http_session, url, clock).async_get_profile()
+
+    assert profile.user_id == 4242
+    assert site.login_count == 1
+
+
+async def test_restored_session_avoids_signing_in(fake_ebag, http_session, clock) -> None:
+    site, url = fake_ebag
+    site.sessions.add("session-kept")
+    client = _client(http_session, url, clock, session_id="session-kept")
+
+    assert (await client.async_get_profile()).is_authenticated
+    assert len(await client.async_get_orders()) == 3
+    assert (await client.async_get_cart()).item_count == 3
+    assert site.login_count == 0
+
+
+async def test_expired_session_on_profile_signs_in_again(fake_ebag, http_session, clock) -> None:
+    site, url = fake_ebag
+    client = _client(http_session, url, clock)
+    await client.async_get_profile()
+    site.expire_sessions()
+
+    assert (await client.async_get_profile()).user_id == 4242
+    assert site.login_count == 2
+
+
+async def test_expired_session_on_orders_signs_in_again(fake_ebag, http_session, clock) -> None:
+    site, url = fake_ebag
+    client = _client(http_session, url, clock)
+    await client.async_login()
+    site.expire_sessions()
+
+    orders = await client.async_get_orders()
+
+    assert [o.order_id for o in orders] == ["order-b", "order-c", "order-a"]
+    assert orders[1].shipping_date == date(2026, 12, 20)
+    assert site.login_count == 2
+
+
+async def test_session_that_stays_rejected_is_an_auth_error(fake_ebag, http_session, clock) -> None:
+    site, url = fake_ebag
+    site.orders_status = 403
+    client = _client(http_session, url, clock)
+    await client.async_login()
+
+    with pytest.raises(EbagAuthError):
+        await client.async_get_orders()
+    assert site.login_count == 2
+
+
+async def test_server_error(fake_ebag, http_session, clock) -> None:
+    site, url = fake_ebag
+    site.orders_status = 500
+    client = _client(http_session, url, clock)
+    await client.async_login()
+
+    with pytest.raises(EbagApiError) as err:
+        await client.async_get_orders()
+    assert err.value.status == 500
+    assert site.login_count == 1
+
+
+async def test_non_json_body(fake_ebag, http_session, clock) -> None:
+    site, url = fake_ebag
+    site.cart_body = "<html>maintenance</html>"
+    client = _client(http_session, url, clock)
+    await client.async_login()
+
+    with pytest.raises(EbagParseError):
+        await client.async_get_cart()
+
+
+async def test_unreachable_server(http_session, clock) -> None:
+    client = _client(http_session, "http://127.0.0.1:1", clock)
+
+    with pytest.raises(EbagConnectionError):
+        await client.async_get_profile()

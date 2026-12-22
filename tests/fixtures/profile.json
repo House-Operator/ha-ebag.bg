@@ -1,0 +1,13 @@
+{
+  "user": {
+    "user_id": 4242,
+    "email": "jane.doe@example.com",
+    "first_name": "Jane",
+    "last_name": "Doe",
+    "avatar_url": "https://lh3.googleusercontent.com/a/example=s99-c",
+    "order_count": 7,
+    "is_authenticated": true,
+    "has_active_delivery_subscription": true,
+    "unseen_notifications_count": 2
+  }
+}

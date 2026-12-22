@@ -1,0 +1,207 @@
+"""Client for the eBag website's JSON endpoints."""
+
+from __future__ import annotations
+
+import time
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass
+from typing import Any, Protocol
+
+import aiohttp
+from yarl import URL
+
+from .exceptions import (
+    EbagApiError,
+    EbagAuthError,
+    EbagConnectionError,
+    EbagParseError,
+)
+from .models import Cart, OrderSummary, Profile
+from .totp import generate_totp
+
+BASE_URL = "https://ebag.bg"
+
+SESSION_COOKIE = "sessionid"
+CSRF_COOKIE = "csrftoken"
+
+REQUEST_TIMEOUT = aiohttp.ClientTimeout(total=30)
+USER_AGENT = "ha-ebag (Home Assistant custom integration)"
+
+# HTTP statuses the site uses for a missing or expired session.
+_UNAUTHENTICATED_STATUSES = frozenset({401, 403})
+# Statuses on the sign-in request that mean the credentials were not accepted.
+_LOGIN_REJECTED_STATUSES = _UNAUTHENTICATED_STATUSES | {400}
+
+
+@dataclass(frozen=True, slots=True)
+class Credentials:
+    """What is needed to sign in. `otp_secret` is the base32 key of the 2FA app."""
+
+    email: str
+    password: str
+    otp_secret: str | None = None
+
+
+class SessionStore(Protocol):
+    """Persists the session cookie so restarts do not need a new sign-in."""
+
+    async def async_save(self, session_id: str) -> None:
+        """Save the latest session cookie value."""
+
+
+class EbagClient:
+    """Read-only access to the signed-in account's profile, orders and cart.
+
+    The session lives in the cookie jar of the `aiohttp` session passed in, so
+    that session must not be shared with other accounts or integrations.
+    """
+
+    def __init__(
+        self,
+        session: aiohttp.ClientSession,
+        credentials: Credentials,
+        *,
+        session_id: str | None = None,
+        store: SessionStore | None = None,
+        base_url: str = BASE_URL,
+        clock: Callable[[], float] = time.time,
+    ) -> None:
+        self._session = session
+        self._credentials = credentials
+        self._store = store
+        self._base_url = base_url.rstrip("/")
+        self._clock = clock
+        if session_id:
+            self._set_cookie(SESSION_COOKIE, session_id)
+
+    @property
+    def session_id(self) -> str | None:
+        """The current session cookie value, if signed in."""
+        return self._get_cookie(SESSION_COOKIE)
+
+    async def async_login(self) -> str:
+        """Sign in with the credentials and return the new session cookie value.
+
+        The 2FA code is generated from the secret key when one is configured.
+
+        Raises:
+            EbagAuthError: if the site rejects the credentials or the code.
+        """
+        await self._request("GET", "/", expect_json=False)  # issues the CSRF cookie
+        csrf = self._get_cookie(CSRF_COOKIE)
+        if csrf is None:
+            raise EbagParseError("The site did not issue a CSRF cookie")
+
+        creds = self._credentials
+        otp = generate_totp(creds.otp_secret, self._clock()) if creds.otp_secret else ""
+        try:
+            body = await self._request(
+                "POST",
+                "/login/complete",
+                data={"email": creds.email, "password": creds.password, "totp_code": otp},
+                headers={
+                    "X-CSRFToken": csrf,
+                    "Origin": self._base_url,
+                    "Referer": f"{self._base_url}/login",
+                },
+            )
+        except EbagApiError as err:
+            if err.status in _LOGIN_REJECTED_STATUSES:
+                raise EbagAuthError("The site rejected the sign-in") from err
+            raise
+        if not isinstance(body, dict) or body.get("valid") is not True:
+            raise EbagAuthError("The site rejected the sign-in")
+
+        session_id = self.session_id
+        if session_id is None:
+            raise EbagParseError("The site did not issue a session cookie")
+        if self._store is not None:
+            await self._store.async_save(session_id)
+        return session_id
+
+    async def async_get_profile(self) -> Profile:
+        """Return the signed-in account, signing in first if the session is not valid.
+
+        The site answers `/user/json` with HTTP 200 and `is_authenticated: false`
+        for an expired session, so that case is handled here.
+
+        Raises:
+            EbagAuthError: if the account is not signed in even after a new sign-in.
+        """
+        profile = Profile.from_api(await self._request("GET", "/user/json"))
+        if not _is_signed_in(profile):
+            await self.async_login()
+            profile = Profile.from_api(await self._request("GET", "/user/json"))
+            if not _is_signed_in(profile):
+                raise EbagAuthError("Not signed in after signing in")
+        return profile
+
+    async def async_get_orders(self) -> list[OrderSummary]:
+        """Return the first page of orders."""
+        raw = await self._get(
+            "/orders/list/json", params={"page": "1", "exclude_additional_order": "true"}
+        )
+        results = raw.get("results") if isinstance(raw, dict) else None
+        if not isinstance(results, list):
+            raise EbagParseError("Missing 'results' in the orders response")
+        return [OrderSummary.from_api(order) for order in results]
+
+    async def async_get_cart(self) -> Cart:
+        """Return the current cart."""
+        return Cart.from_api(await self._get("/cart/json"))
+
+    async def _get(self, path: str, *, params: Mapping[str, str] | None = None) -> Any:
+        """GET JSON, signing in again and retrying once if the session expired."""
+        try:
+            return await self._request("GET", path, params=params)
+        except EbagApiError as err:
+            if err.status not in _UNAUTHENTICATED_STATUSES:
+                raise
+        await self.async_login()
+        try:
+            return await self._request("GET", path, params=params)
+        except EbagApiError as err:
+            if err.status in _UNAUTHENTICATED_STATUSES:
+                raise EbagAuthError("Not signed in") from err
+            raise
+
+    async def _request(
+        self,
+        method: str,
+        path: str,
+        *,
+        params: Mapping[str, str] | None = None,
+        data: Mapping[str, str] | None = None,
+        headers: Mapping[str, str] | None = None,
+        expect_json: bool = True,
+    ) -> Any:
+        try:
+            async with self._session.request(
+                method,
+                f"{self._base_url}{path}",
+                params=params,
+                data=data,
+                headers={"Accept": "application/json", "User-Agent": USER_AGENT, **(headers or {})},
+                timeout=REQUEST_TIMEOUT,
+            ) as response:
+                if response.status >= 400:
+                    raise EbagApiError(response.status)
+                if not expect_json:
+                    await response.read()
+                    return None
+                return await response.json(content_type=None)
+        except (aiohttp.ClientError, TimeoutError) as err:
+            raise EbagConnectionError(str(err) or type(err).__name__) from err
+        except ValueError as err:  # json.JSONDecodeError
+            raise EbagParseError("Response is not valid JSON") from err
+
+    def _get_cookie(self, name: str) -> str | None:
+        morsel = self._session.cookie_jar.filter_cookies(URL(self._base_url)).get(name)
+        return morsel.value if morsel else None
+
+    def _set_cookie(self, name: str, value: str) -> None:
+        self._session.cookie_jar.update_cookies({name: value}, URL(self._base_url))
+
+
+def _is_signed_in(profile: Profile) -> bool:
+    return profile.is_authenticated and profile.user_id is not None

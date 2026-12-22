@@ -1,0 +1,71 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "eBag",
+        "description": "Sign in with your eBag account. If the account uses two-factor authentication, also enter the secret key of the authenticator; the integration generates the codes itself. See the [instructions]({docs_url}).",
+        "data": {
+          "name": "Account name (optional)",
+          "email": "Email",
+          "password": "Password",
+          "otp_secret": "Two-factor secret key (optional)",
+          "scan_interval": "Update interval (seconds)"
+        }
+      },
+      "reauth_confirm": {
+        "title": "Re-authenticate eBag",
+        "description": "eBag rejected the stored credentials for {email}. Enter the current password and, if the account uses two-factor authentication, the secret key. See the [instructions]({docs_url}).",
+        "data": {
+          "password": "Password",
+          "otp_secret": "Two-factor secret key (optional)"
+        }
+      }
+    },
+    "error": {
+      "invalid_auth": "eBag rejected the email, password or two-factor secret.",
+      "invalid_otp_secret": "This is not a valid secret key. It contains letters A-Z and digits 2-7.",
+      "cannot_connect": "Failed to connect to eBag."
+    },
+    "abort": {
+      "already_configured": "This eBag account is already configured.",
+      "wrong_account": "These credentials belong to a different eBag account.",
+      "reauth_successful": "Re-authentication was successful."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "eBag options",
+        "description": "Leave the password and secret key empty to keep the current ones. See the [instructions]({docs_url}).",
+        "data": {
+          "scan_interval": "Update interval (seconds)",
+          "password": "New password (optional)",
+          "otp_secret": "New two-factor secret key (optional)"
+        }
+      }
+    },
+    "error": {
+      "invalid_auth": "eBag rejected the email, password or two-factor secret.",
+      "invalid_otp_secret": "This is not a valid secret key. It contains letters A-Z and digits 2-7.",
+      "cannot_connect": "Failed to connect to eBag.",
+      "wrong_account": "These credentials belong to a different eBag account."
+    }
+  },
+  "entity": {
+    "binary_sensor": {
+      "delivery_subscription": { "name": "Delivery subscription" }
+    },
+    "image": {
+      "profile_picture": { "name": "Profile picture" }
+    },
+    "sensor": {
+      "order_count": { "name": "Orders" },
+      "latest_order_date": { "name": "Latest order date" },
+      "latest_order_slot": { "name": "Latest order delivery slot" },
+      "latest_order_total": { "name": "Latest order total" },
+      "cart_items": { "name": "Cart items" },
+      "cart_total": { "name": "Cart total" },
+      "unseen_notifications": { "name": "Unseen notifications" }
+    }
+  }
+}

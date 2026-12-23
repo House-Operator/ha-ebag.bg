@@ -1308,3 +1308,50 @@ test("the Overview explains why the history has fewer orders than eBag counts", 
   assert.match(note.textContent, /eBag counts 167 orders for this account; its list has 167, 155 of them delivered\./);
   assert.match(note.textContent, /12 not delivered/);
 });
+
+// ---- the page stays where it was scrolled ----------------------------------------------------
+
+/* A stand-in for the browser's scroll box around the panel: when the panel is emptied for a
+ * moment (it is drawn again from scratch) the page is shorter, and the browser moves a scroll
+ * position that is now too far down back up. That is what put the person at the top. */
+function scrollBoxAround(app) {
+  const box = document.createElement("div");
+  app.replaceWith(box);
+  box.append(app);
+  let top = 0;
+  const content = () => (app.shadowRoot.querySelector(".shell") ? 3000 : 40);
+  const clamp = () => { top = Math.min(top, Math.max(0, content() - 600)); };
+  Object.defineProperty(box, "scrollTop", { get: () => top, set: (value) => { top = value; clamp(); }, configurable: true });
+  const replace = app.shadowRoot.replaceChildren.bind(app.shadowRoot);
+  app.shadowRoot.replaceChildren = (...nodes) => { replace(...nodes); clamp(); };
+  return box;
+}
+
+test("drawing the panel again leaves the page where the person scrolled it", async () => {
+  const { app } = await mountOrders();
+  await app._showView("overview");
+  await later(20);
+  const box = scrollBoxAround(app);
+  box.scrollTop = 900;
+  assert.equal(box.scrollTop, 900);
+
+  app._render();
+  assert.equal(box.scrollTop, 900, "not back at the top");
+
+  await app._ordersLoad(); // something arriving by itself, as it does all the time
+  app._setStatus("A price changed.", "");
+  assert.equal(box.scrollTop, 900);
+});
+
+test("a page at the top is left at the top, and a scrolling box inside the panel keeps its place", async () => {
+  const { app, pick } = await mountOrders();
+  const box = scrollBoxAround(app);
+  app._render();
+  assert.equal(box.scrollTop, 0);
+
+  await pick(ORDER_KEY);
+  const list = () => app.shadowRoot.querySelector('[aria-label="Past orders"] .past-lines');
+  list().scrollTop = 120;
+  app._render();
+  assert.equal(list().scrollTop, 120);
+});

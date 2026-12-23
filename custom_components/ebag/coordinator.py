@@ -27,7 +27,9 @@ from .order_import import (
 
 _LOGGER = logging.getLogger(__name__)
 
-type EbagConfigEntry = ConfigEntry[EbagDataUpdateCoordinator]
+# A plain alias rather than a `type` statement: CodeQL does not follow the class below through
+# the latter and reports the import of its base class as unused.
+EbagConfigEntry = ConfigEntry["EbagDataUpdateCoordinator"]
 
 
 @dataclass(frozen=True, slots=True)

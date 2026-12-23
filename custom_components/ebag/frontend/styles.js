@@ -164,6 +164,10 @@ export const STYLE = `
       max-height: 85vh; resize: none; }
     .price-pop.pinned.sized { width: 100%; height: min(var(--pop-h), 92vh); max-height: 92vh; }
   }
+  .past-lines { max-height: 420px; overflow: auto; margin: var(--ebag-space-2) 0; }
+  .past-lines .item.cannot-buy { opacity: .75; }
+  .past-totals { margin: var(--ebag-space-2) 0; }
+  .past-totals .trend { font-size: 14px; }
   .price-now .big { font-size: 22px; font-weight: 600; }
   .price-pop { display: flex; flex-direction: column; }
   .price-pop > * { flex-shrink: 0; }

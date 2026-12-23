@@ -61,6 +61,6 @@ test("an order date is not shifted by the time zone", () => {
 test("the latest order shows only what is known", () => {
   assert.equal(latestOrderLines(null), null);
   const line = latestOrderLines({ date: null, time_slot: null, total_eur: null, delivered: false });
-  assert.deepEqual(line, { date: "Date not known", slot: null, total: null, delivered: false });
+  assert.deepEqual(line, { date: "Date not known", slot: null, total: null, delivered: false, id: null });
   assert.equal(latestOrderLines({ date: "2026-12-20", total_eur: "62.35", delivered: true }).total, "62.35 EUR");
 });

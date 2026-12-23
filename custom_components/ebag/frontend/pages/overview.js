@@ -4,6 +4,7 @@ import { el } from "../components/dom.js";
 import { statCard } from "../components/stat-card.js";
 import { formatQuantity } from "../lib/format.js";
 import { attentionItems, connectionState, latestOrderLines } from "../lib/overview.js";
+import { latestOrderProducts, pastOrdersCard } from "./past-orders.js";
 
 function accountCard(app, account) {
   const avatar = app._avatarUrl();
@@ -40,13 +41,15 @@ function attentionCard(app, account) {
   );
 }
 
-function orderCard(account) {
+function orderCard(app, account) {
   const order = latestOrderLines(account.latest_order);
   const body = order
     ? el("div", {},
         el("div", { class: "name", textContent: order.date }),
         el("div", { class: "meta", textContent: [order.slot, order.total].filter(Boolean).join(" · ") }),
-        order.delivered ? el("div", { class: "meta", textContent: "Delivered" }) : ""
+        order.id ? el("div", { class: "meta" }, "Order ", el("span", { class: "code", textContent: order.id })) : "",
+        order.delivered ? el("div", { class: "meta", textContent: "Delivered" }) : "",
+        order.delivered ? latestOrderProducts(app, account.latest_order.key) : ""
       )
     : el("div", { class: "meta", textContent: "eBag lists no orders for this account yet." });
   return el("section", { class: "card", aria: { label: "Latest order" } },
@@ -96,5 +99,5 @@ export function overviewPage(app) {
     app._button("Open the cart", () => app._showView("cart"), "primary", true),
     app._button("Scan a product", () => app._showView("cart"), "", true)
   );
-  return [accountCard(app, account), attentionCard(app, account), stats, shortcuts, orderCard(account), recentCodes(app)];
+  return [accountCard(app, account), attentionCard(app, account), stats, shortcuts, orderCard(app, account), pastOrdersCard(app), recentCodes(app)];
 }

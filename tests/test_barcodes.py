@@ -39,11 +39,13 @@ from custom_components.ebag.panel import (
     _ws_known_products,
     _ws_lookup_barcode,
     _ws_map_barcode,
+    _ws_order,
     _ws_orders,
     _ws_overview,
     _ws_price_history,
     _ws_product,
     _ws_refresh,
+    _ws_reorder,
     _ws_retry,
     _ws_search_products,
     async_register_panel,
@@ -421,6 +423,8 @@ async def _panel_ws(hass: HomeAssistant, hass_ws_client: WebSocketGenerator, mes
         _ws_search_products,
         _ws_price_history,
         _ws_orders,
+        _ws_order,
+        _ws_reorder,
     ):
         websocket_api.async_register_command(hass, command)
     ws = await hass_ws_client(hass)

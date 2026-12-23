@@ -72,5 +72,6 @@ export function latestOrderLines(order) {
     slot: order.time_slot ?? null,
     total: order.total_eur ? `${order.total_eur} EUR` : null,
     delivered: order.delivered === true,
+    id: order.id ?? null,
   };
 }

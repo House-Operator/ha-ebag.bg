@@ -18,7 +18,7 @@ from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
 from homeassistant.util.hass_dict import HassKey
 
-from .api import EbagError, EbagNotFoundError
+from .api import EbagAuthError, EbagError, EbagNotFoundError
 from .barcodes import DATA_BARCODES, BarcodeConflict, barcode_problem, normalize_barcode
 from .cart_view import cart_as_list
 from .catalog import FILTERS, known_products_page
@@ -27,6 +27,7 @@ from .coordinator import EbagConfigEntry, EbagData, EbagDataUpdateCoordinator
 from .history import DATA_HISTORY
 from .images import ImageError, images_for
 from .order_import import is_importing
+from .reorder import async_check_order, async_reorder
 from .search import (
     SearchError,
     async_live_search,
@@ -55,6 +56,8 @@ WS_EDIT_MAPPING = "ebag/edit_mapping"
 WS_SEARCH_PRODUCTS = "ebag/search_products"
 WS_PRICE_HISTORY = "ebag/price_history"
 WS_ORDERS = "ebag/orders"
+WS_ORDER = "ebag/order"
+WS_REORDER = "ebag/reorder"
 
 
 _LOGGER = logging.getLogger(__name__)
@@ -142,6 +145,8 @@ async def async_setup_frontend(hass: HomeAssistant) -> None:
         _ws_search_products,
         _ws_price_history,
         _ws_orders,
+        _ws_order,
+        _ws_reorder,
     ):
         websocket_api.async_register_command(hass, command)
 
@@ -241,6 +246,8 @@ def _latest_order_view(data: EbagData) -> dict[str, Any] | None:
     if order is None:
         return None
     return {
+        "id": order.order_id,
+        "key": order.key,
         "date": order.shipping_date.isoformat() if order.shipping_date else None,
         "time_slot": order.time_slot,
         "total_eur": str(order.total_eur) if order.total_eur is not None else None,
@@ -487,6 +494,85 @@ def _ws_orders(
     connection.send_result(
         msg["id"], {"orders": history.orders(), "unlinked": history.unlinked_count}
     )
+
+
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): WS_ORDER,
+        vol.Required("order"): str,  # the order's key or the site's id
+        vol.Optional("entry_id"): str,
+        vol.Optional("current", default=False): bool,
+    }
+)
+@websocket_api.async_response
+async def _ws_order(
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
+) -> None:
+    """The products of one order with what each cost; with `current`, today's prices too."""
+    history = hass.data.get(DATA_HISTORY)
+    if history is None:
+        connection.send_error(msg["id"], "not_ready", "The order history is not loaded yet.")
+        return
+    order = history.order(msg["order"])
+    if order is None:
+        connection.send_error(
+            msg["id"],
+            websocket_api.ERR_NOT_FOUND,
+            "The products of this order have not been read yet.",
+        )
+        return
+    if not msg["current"]:
+        connection.send_result(msg["id"], {**order, "checked": False})
+        return
+    entry = _loaded_entry(hass, msg["entry_id"]) if msg.get("entry_id") else None
+    client = entry.runtime_data.client if entry else _any_client(hass)
+    if client is None:
+        connection.send_error(msg["id"], "not_ready", "No eBag account is loaded.")
+        return
+    try:
+        checked = await async_check_order(client, history, order)
+    except EbagAuthError as err:
+        connection.send_error(msg["id"], "auth_failed", f"eBag rejected the sign-in: {err}")
+        return
+    await history.async_save()
+    connection.send_result(msg["id"], checked)
+
+
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): WS_REORDER,
+        vol.Required("entry_id"): str,
+        vol.Required("order"): str,
+        vol.Optional("product_ids"): [vol.All(int, vol.Range(min=1))],
+    }
+)
+@websocket_api.async_response
+async def _ws_reorder(
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
+) -> None:
+    """Put the products of a past order in the cart; those that cannot be bought are reported."""
+    entry = _loaded_entry(hass, msg["entry_id"])
+    if entry is None:
+        connection.send_error(msg["id"], websocket_api.ERR_NOT_FOUND, "No such eBag account")
+        return
+    history = hass.data.get(DATA_HISTORY)
+    order = history.order(msg["order"]) if history else None
+    if order is None:
+        connection.send_error(
+            msg["id"],
+            websocket_api.ERR_NOT_FOUND,
+            "The products of this order have not been read yet.",
+        )
+        return
+    wanted = set(msg["product_ids"]) if "product_ids" in msg else None
+    try:
+        results = await async_reorder(entry.runtime_data.client, history, order, wanted)
+    except EbagAuthError as err:
+        connection.send_error(msg["id"], "auth_failed", f"eBag rejected the sign-in: {err}")
+        return
+    await history.async_save()
+    await entry.runtime_data.async_refresh()
+    connection.send_result(msg["id"], {"order": order["key"], "results": results})
 
 
 @websocket_api.websocket_command(

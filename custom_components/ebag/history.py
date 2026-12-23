@@ -172,11 +172,19 @@ class PriceHistory:
         self._products: dict[int, KnownProduct] = {}
         self._points: dict[int, list[PricePoint]] = {}
         self.complete = False  # every page of the order list was read once
+        # What the last walk through every page of an account's order list found, by account
+        # (config entry id): how many orders the list has, how many were delivered, and so on.
+        self.walks: dict[str, dict[str, int]] = {}
 
     async def async_load(self) -> None:
         """Read what was saved."""
         data = await self._store.async_load() or {}
         self.complete = bool(data.get("complete"))
+        self.walks = {
+            str(account): {str(k): int(v) for k, v in walk.items()}
+            for account, walk in (data.get("walks") or {}).items()
+            if isinstance(walk, dict)
+        }
         self._orders = {key: date.fromisoformat(day) for key, day in data.get("orders", {}).items()}
         self._priced = set(data.get("priced", []))
         self._order_lines = {
@@ -314,6 +322,10 @@ class PriceHistory:
         pending = [p for p in self._products.values() if not p.details_done]
         pending.sort(key=lambda p: (-p.orders, p.product_id))
         return [p.product_id for p in pending]
+
+    def set_walk(self, account: str, walk: dict[str, int]) -> None:
+        """Keep what the last walk through an account's whole order list found."""
+        self.walks[account] = walk
 
     @property
     def details_count(self) -> int:
@@ -532,6 +544,7 @@ class PriceHistory:
         await self._store.async_save(
             {
                 "complete": self.complete,
+                "walks": self.walks,
                 "orders": {key: day.isoformat() for key, day in self._orders.items()},
                 "order_lines": self._order_lines,
                 "priced": sorted(self._priced),

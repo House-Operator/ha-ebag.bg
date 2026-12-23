@@ -6,6 +6,7 @@ import {
   connectionState,
   formatOrderDate,
   latestOrderLines,
+  orderCountNotes,
 } from "../../custom_components/ebag/frontend/lib/overview.js";
 
 const NOW = new Date("2026-12-23T12:00:00Z");
@@ -63,4 +64,28 @@ test("the latest order shows only what is known", () => {
   const line = latestOrderLines({ date: null, time_slot: null, total_eur: null, delivered: false });
   assert.deepEqual(line, { date: "Date not known", slot: null, total: null, delivered: false, id: null });
   assert.equal(latestOrderLines({ date: "2026-12-20", total_eur: "62.35", delivered: true }).total, "62.35 EUR");
+});
+
+const WALK = { listed: 167, delivered: 155, not_delivered: 12, same_key: 0, failed: 0 };
+const ACCOUNT = { profile: { order_count: 167 } };
+
+test("the order count of the site is explained by what the order list has", () => {
+  assert.deepEqual(orderCountNotes(ACCOUNT, WALK), [
+    "eBag counts 167 orders for this account; its list has 167, 155 of them delivered.",
+    "Not in the history: 12 not delivered (cancelled, or still open).",
+  ]);
+});
+
+test("orders the list leaves out, orders that share a key and orders that failed are each named", () => {
+  const notes = orderCountNotes(ACCOUNT, { listed: 160, delivered: 150, not_delivered: 10, same_key: 2, failed: 1 });
+  assert.match(notes[1], /7 not in eBag's order list \(such as additional orders\)/);
+  assert.match(notes[1], /10 not delivered/);
+  assert.match(notes[1], /2 delivered on a day with another order of the same total, counted as one/);
+  assert.match(notes[1], /1 could not be read yet/);
+});
+
+test("when everything is delivered there is only the headline, and without a walk nothing", () => {
+  assert.equal(orderCountNotes(ACCOUNT, { listed: 167, delivered: 167, not_delivered: 0, same_key: 0, failed: 0 }).length, 1);
+  assert.equal(orderCountNotes(ACCOUNT, null), null);
+  assert.equal(orderCountNotes({ profile: {} }, WALK), null);
 });

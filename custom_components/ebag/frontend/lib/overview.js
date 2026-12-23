@@ -75,3 +75,27 @@ export function latestOrderLines(order) {
     id: order.id ?? null,
   };
 }
+
+/* Why the number of orders eBag counts for an account is not the number in the price history.
+ * `walk` is what the last walk through the account's order list found; null before one. The
+ * history counts the delivered orders of every account, so only the account's own parts are
+ * named here. Returns lines of text, or null when there is nothing to explain or to say. */
+export function orderCountNotes(account, walk) {
+  const counted = account?.profile?.order_count;
+  if (!walk || !Number.isFinite(counted)) return null;
+  const notes = [];
+  if (counted > walk.listed) {
+    notes.push(`${counted - walk.listed} not in eBag's order list (such as additional orders), so they cannot be read`);
+  }
+  if (walk.not_delivered) {
+    notes.push(`${walk.not_delivered} not delivered (cancelled, or still open)`);
+  }
+  if (walk.same_key) {
+    notes.push(`${walk.same_key} delivered on a day with another order of the same total, counted as one`);
+  }
+  if (walk.failed) {
+    notes.push(`${walk.failed} could not be read yet`);
+  }
+  const head = `eBag counts ${counted} orders for this account; its list has ${walk.listed}, ${walk.delivered} of them delivered.`;
+  return notes.length ? [head, `Not in the history: ${notes.join("; ")}.`] : [head];
+}

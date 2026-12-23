@@ -330,6 +330,7 @@ async def _async_import_orders(call: ServiceCall) -> dict[str, Any]:
                 hass.data[DATA_HISTORY],
                 full=call.data["full"],
                 on_change=entry.runtime_data.async_update_listeners,
+                account=entry.entry_id,
             )
         except EbagAuthError as err:
             entry.async_start_reauth(hass)
@@ -347,7 +348,7 @@ async def _async_import_orders(call: ServiceCall) -> dict[str, Any]:
     )
     for key, value in details.as_dict().items():
         totals[key] += value
-    return totals
+    return {**totals, "order_lists": hass.data[DATA_HISTORY].walks}
 
 
 async def _async_price_history(call: ServiceCall) -> dict[str, Any]:

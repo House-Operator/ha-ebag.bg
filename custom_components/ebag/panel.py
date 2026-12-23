@@ -264,6 +264,7 @@ def _history_view(hass: HomeAssistant) -> dict[str, Any] | None:
         "orders": history.order_count,
         "products": history.product_count,
         "complete": history.complete,
+        "walks": history.walks,
         "details": history.details_count,
         "importing": is_importing(hass),
     }

@@ -631,3 +631,92 @@ async def test_the_import_stops_at_the_sites_last_page_even_if_count_promised_mo
     assert asked == [1, 2]
     assert (result.imported, result.failed) == (2, 0)
     assert history.complete
+
+
+# ---- how the orders the site counts add up ---------------------------------------------
+
+
+async def test_a_walk_through_every_page_says_how_the_orders_add_up(hass: HomeAssistant) -> None:
+    history = PriceHistory(hass)
+    client = _client(
+        {
+            1: [
+                _summary("2026-12-10", "45.10", order_id="A"),
+                _summary("2026-12-01", "20.00", status=2, order_id="B"),
+                _summary("2026-11-20", "9.99", status=6, order_id="C"),
+            ],
+            # Two delivered orders on one day with one total share a key, so count as one.
+            2: [
+                _summary("2026-11-01", "30.00", order_id="D"),
+                _summary("2026-11-01", "30.00", order_id="E"),
+            ],
+        }
+    )
+
+    await async_import_orders(hass, client, history, pause=0, account="acc1")
+
+    assert history.walks == {
+        "acc1": {"listed": 5, "delivered": 3, "not_delivered": 2, "same_key": 1, "failed": 0}
+    }
+    assert history.order_count == 2, "the two orders of one key are one in the history"
+
+
+async def test_each_account_keeps_its_own_walk(hass: HomeAssistant) -> None:
+    history = PriceHistory(hass)
+    await async_import_orders(
+        hass, _client({1: [_summary("2026-12-10", "45.10")]}), history, pause=0, account="a"
+    )
+    await async_import_orders(
+        hass,
+        _client({1: [_summary("2026-12-11", "10.00"), _summary("2026-12-12", "5.00", status=2)]}),
+        history,
+        pause=0,
+        account="b",
+    )
+
+    assert history.walks["a"]["listed"] == 1
+    assert history.walks["b"]["listed"] == 2
+
+
+async def test_a_walk_that_stopped_early_does_not_replace_the_last_full_one(
+    hass: HomeAssistant,
+) -> None:
+    history = PriceHistory(hass)
+    pages = {
+        1: [_summary("2026-12-10", "45.10")],
+        2: [_summary("2026-11-01", "30.00")],
+        3: [_summary("2026-10-01", "20.00")],
+    }
+    await async_import_orders(hass, _client(pages), history, pause=0, account="a")
+    full = dict(history.walks["a"])
+    assert full["listed"] == 3
+
+    # Nothing new on page 1: the walk stops there and saw one order only.
+    await async_import_orders(hass, _client(pages), history, pause=0, account="a")
+
+    assert history.walks["a"] == full
+
+
+async def test_a_walk_stopped_by_an_error_is_not_kept(hass: HomeAssistant) -> None:
+    history = PriceHistory(hass)
+    client = _client({1: [_summary("2026-12-10", "45.10")]}, total_pages=2)
+    client.async_get_order_page = AsyncMock(
+        side_effect=[OrderPage([_summary("2026-12-10", "45.10")], 1, 2), EbagApiError(500)]
+    )
+
+    with pytest.raises(EbagApiError):
+        await async_import_orders(hass, client, history, pause=0, account="a")
+
+    assert history.walks == {}
+
+
+async def test_the_walks_survive_a_restart(hass: HomeAssistant) -> None:
+    history = PriceHistory(hass)
+    await async_import_orders(
+        hass, _client({1: [_summary("2026-12-10", "45.10")]}), history, pause=0, account="a"
+    )
+    await history.async_save()
+    again = PriceHistory(hass)
+    await again.async_load()
+
+    assert again.walks == history.walks != {}

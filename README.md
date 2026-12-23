@@ -214,6 +214,13 @@ price always comes from eBag; the history is only what it is compared with.
   (in the background, one order at a time, like the first import) and its prices replace the
   ones saved from it, so the history is corrected without deleting anything. Until an order
   has been read again its old prices stay.
+- **Why the count differs from the sensor:** the *Orders* sensor is the number eBag keeps for
+  the account (every order, including cancelled and still open ones), while the history counts
+  the delivered orders of **all** accounts. After every walk through the whole order list, the
+  Overview says how the account's number adds up: how many orders the list has, how many were
+  delivered, how many were not (cancelled, or still open), how many orders on one day with the
+  same total were counted as one, and how many could not be read. The action
+  `ebag.import_orders` returns the same figures as `order_lists`, per account.
 - **One entry per product:** a product bought in many orders is kept once (keyed by its
   product ID), with how many orders it was in and the price of every one. Each product's page
   is read once too, for its description (ingredients, storage) and category, and its picture

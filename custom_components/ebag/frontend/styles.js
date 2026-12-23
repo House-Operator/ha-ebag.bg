@@ -165,8 +165,14 @@ export const STYLE = `
     .price-pop.pinned.sized { width: 100%; height: min(var(--pop-h), 92vh); max-height: 92vh; }
   }
   .price-now .big { font-size: 22px; font-weight: 600; }
-  .price-plot-wrap { touch-action: pan-y; -webkit-user-select: none; user-select: none; margin: var(--ebag-space-2) 0 0; }
-  .price-plot { width: 100%; height: auto; display: block; overflow: visible; }
+  .price-pop { display: flex; flex-direction: column; }
+  .price-pop > * { flex-shrink: 0; }
+  .price-pop > .price-chart { flex: 1 0 auto; display: flex; flex-direction: column; }
+  .price-chart > * { flex-shrink: 0; }
+  .price-chart > .price-plot-wrap { flex: 1 1 170px; min-height: 150px; }
+  .price-plot-wrap { position: relative; touch-action: pan-y; -webkit-user-select: none; user-select: none; margin: var(--ebag-space-2) 0 0; }
+  .price-plot { position: absolute; left: 0; top: 0; display: block; overflow: visible; }
+  .price-plot .plabel { fill: var(--ebag-text); font-size: 11px; font-weight: 500; }
   .price-plot .grid { stroke: var(--ebag-border); stroke-width: 1; }
   .price-plot .axis { stroke: var(--ebag-muted); stroke-width: 1; opacity: .6; }
   .price-plot .tick { fill: var(--ebag-muted); font-size: 10px; }

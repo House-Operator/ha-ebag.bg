@@ -236,7 +236,13 @@ price always comes from eBag; the history is only what it is compared with.
   along the line, or use the arrow keys, to read each price; *All prices as a list* has them
   all with the change from the one before. The dialog can be made **larger with the mouse**
   (drag its bottom-right corner) or with the *Bigger* / *Smaller* button, which is also the way
-  on a phone or tablet; the size is kept in the browser for the next time.
+  on a phone or tablet; the size is kept in the browser for the next time. The chart is drawn again at the size of
+  the dialog, so a larger dialog gives a larger chart (not an enlarged small one), with more
+  dates on the bottom axis and more price lines. The chart also follows how many prices
+  there are: with a few (up to 8, when they have room) each price is written beside its
+  marker and the dates of those prices are on the axis; with many, the markers and the line
+  get thinner and only the first, last, lowest and highest prices keep a marker, until the
+  dialog is large enough for all of them.
 - **Mapping what you bought:** the panel's *Barcodes* page lists these products, each once,
   without a barcode first, with search (name, product ID, barcode), the prices paid and the
   description. Type a barcode or tap *Scan code* for a product to map it; nothing is mapped

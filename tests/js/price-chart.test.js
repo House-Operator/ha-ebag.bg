@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { changeText, layout, nearest, overallText, rowText, summarize, ticks, withChanges } from "../../custom_components/ebag/frontend/lib/price-chart.js";
+import { changeText, dateTicks, layout, nearest, overallText, plotStyle, rowText, summarize, ticks, withChanges } from "../../custom_components/ebag/frontend/lib/price-chart.js";
 
 const P = (d, p, s = "order") => ({ d, p, s });
 // The example from the request: 10.00 on 20 January, 12.33 on 20 February.
@@ -79,4 +79,59 @@ test("the nearest point to a position is found", () => {
   assert.equal(nearest(points, 40), 0);
   assert.equal(nearest(points, 60), 1);
   assert.equal(nearest(points, 999), 2);
+});
+
+const DAYS = (count, spacing = 7) =>
+  withChanges(Array.from({ length: count }, (_, i) => P(new Date(Date.UTC(2025, 0, 1) + i * spacing * 86_400_000).toISOString().slice(0, 10), String(1 + (i % 5) / 10))));
+
+test("few prices are written beside their markers, many are not", () => {
+  assert.equal(plotStyle(3, 300).valueLabels, true);
+  assert.equal(plotStyle(3, 300).allMarkers, true);
+  assert.equal(plotStyle(9, 300).valueLabels, false, "more than 8 would crowd the line");
+  assert.equal(plotStyle(8, 200).valueLabels, false, "8 do not fit in 200 px");
+  assert.equal(plotStyle(8, 600).valueLabels, true, "but they do in a larger popup");
+});
+
+test("with many prices the markers and the line get thinner and only the notable ones are marked", () => {
+  const few = plotStyle(5, 300);
+  const some = plotStyle(40, 300);
+  const lots = plotStyle(200, 300);
+  assert.ok(few.markerSize > some.markerSize && some.markerSize > lots.markerSize);
+  assert.ok(few.lineWidth > lots.lineWidth);
+  assert.equal(plotStyle(40, 300).allMarkers, false, "40 in 300 px are 7 px apart");
+  assert.equal(plotStyle(40, 800).allMarkers, true, "20 px apart is enough room for every marker");
+});
+
+test("a larger plot has room for more dates on the bottom axis", () => {
+  const rows = DAYS(40);
+  const small = dateTicks(rows, 200);
+  const large = dateTicks(rows, 700);
+  assert.ok(small.length >= 2 && small.length < large.length, `${small.length} < ${large.length}`);
+  for (const ticks of [small, large]) {
+    assert.equal(ticks[0].x, 0);
+    assert.equal(ticks[0].label, rows[0].d);
+    assert.equal(ticks[ticks.length - 1].label, rows[rows.length - 1].d);
+    assert.equal(ticks[0].anchor, "start");
+    assert.equal(ticks[ticks.length - 1].anchor, "end");
+    ticks.forEach((tick, i) => assert.ok(!i || tick.x - ticks[i - 1].x >= 70, "no two dates overlap"));
+  }
+});
+
+test("a few prices put the date of each one on the axis, when they are far enough apart", () => {
+  const rows = withChanges([P("2026-01-20", "1.00"), P("2026-02-20", "2.00"), P("2026-04-20", "1.50")]);
+  assert.deepEqual(dateTicks(rows, 300).map((tick) => tick.label), ["2026-01-20", "2026-02-20", "2026-04-20"]);
+  // the same dates in a narrow box would overlap, so evenly spread days are used instead
+  const narrow = dateTicks(rows, 120);
+  assert.equal(narrow.length, 2);
+});
+
+test("one date, or all prices on one day, is one label", () => {
+  assert.equal(dateTicks(withChanges([P("2026-01-20", "1.00")]), 300).length, 1);
+  assert.equal(dateTicks(withChanges([P("2026-01-20", "1.00"), P("2026-01-20", "2.00")]), 300).length, 1);
+  assert.deepEqual(dateTicks([], 300), []);
+});
+
+test("a taller plot gets more price lines on the grid", () => {
+  const rows = DAYS(6);
+  assert.ok(layout(rows, 300, 240).ticks.length >= layout(rows, 300, 80).ticks.length);
 });

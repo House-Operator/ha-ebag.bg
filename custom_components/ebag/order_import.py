@@ -53,6 +53,40 @@ class ImportResult:
         }
 
 
+@dataclass(slots=True)
+class _Walk:
+    """What one walk through every page of the order list found, to say how it adds up."""
+
+    listed: int = 0  # orders the list has
+    delivered: int = 0
+    not_delivered: int = 0  # cancelled, or not delivered yet
+    same_key: int = 0  # delivered orders with the day and total of another one: counted as one
+    _keys: set[str] | None = None
+
+    def add(self, order: OrderSummary) -> None:
+        self.listed += 1
+        if not order.is_finished:
+            self.not_delivered += 1
+            return
+        self.delivered += 1
+        if order.key is None:
+            return
+        if self._keys is None:
+            self._keys = set()
+        if order.key in self._keys:
+            self.same_key += 1
+        self._keys.add(order.key)
+
+    def as_dict(self, failed: int) -> dict[str, int]:
+        return {
+            "listed": self.listed,
+            "delivered": self.delivered,
+            "not_delivered": self.not_delivered,
+            "same_key": self.same_key,
+            "failed": failed,
+        }
+
+
 def is_importing(hass: HomeAssistant) -> bool:
     """Whether an import is running."""
     lock = hass.data.get(DATA_IMPORT_LOCK)
@@ -75,6 +109,7 @@ async def async_import_orders(
     full: bool = False,
     pause: float | None = None,
     on_change: Callable[[], None] | None = None,
+    account: str = "",
 ) -> ImportResult:
     """Read the delivered orders that are not in the history yet.
 
@@ -94,11 +129,14 @@ async def async_import_orders(
     async with lock:
         page_number = 1
         finished_run = False
+        reached_end = False
+        walk = _Walk()
         try:
             while True:
                 page = await client.async_get_order_page(page_number)
                 unread_before = result.imported + result.failed + result.linked
                 for order in page.orders:
+                    walk.add(order)
                     await _import_order(client, history, order, result, pause)
                     done = result.imported + result.linked
                     if done and done % SAVE_EVERY == 0:
@@ -106,6 +144,7 @@ async def async_import_orders(
                 nothing_new = result.imported + result.failed + result.linked == unread_before
                 if page.is_last:
                     finished_run = True
+                    reached_end = True
                     break
                 if nothing_new and history.complete and not full:
                     finished_run = True
@@ -116,6 +155,8 @@ async def async_import_orders(
                 await history.async_save()
             _LOGGER.warning("Reading the orders stopped early, at page %d: %s", page_number, err)
             raise
+        if reached_end:
+            history.set_walk(account, walk.as_dict(result.failed))
         # Complete once every page was walked and every order could be read.
         await history.async_save(complete=history.complete or (finished_run and not result.failed))
         if (result.imported or result.linked) and on_change is not None:

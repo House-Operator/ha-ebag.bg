@@ -96,7 +96,11 @@ class EbagDataUpdateCoordinator(DataUpdateCoordinator[EbagData]):
         history = self.hass.data[DATA_HISTORY]
         try:
             await async_import_orders(
-                self.hass, self._client, history, on_change=self.async_update_listeners
+                self.hass,
+                self._client,
+                history,
+                on_change=self.async_update_listeners,
+                account=self.config_entry.entry_id,
             )
         except EbagError as err:
             _LOGGER.warning("Could not read the order history: %s", err)

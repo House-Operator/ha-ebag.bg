@@ -1293,3 +1293,18 @@ test("the latest order lists its products briefly, and today's prices only where
   assert.doesNotMatch(latest.textContent, /Today 2 ×/);
   assert.match(latest.textContent, /2 × 1\.79 EUR = 3\.58 EUR/);
 });
+
+test("the Overview explains why the history has fewer orders than eBag counts", async () => {
+  const account = { ...ACCOUNT, profile: { order_count: 167 } };
+  const { app } = await mount({
+    "ebag/overview": {
+      accounts: [account], unavailable: [], mappings: [], unknown: [], assets_version: "v",
+      history: { orders: 155, products: 800, complete: true, importing: false, walks: { e1: { listed: 167, delivered: 155, not_delivered: 12, same_key: 0, failed: 0 } } },
+    },
+  });
+  await app._showView("overview");
+  await later(20);
+  const note = app.shadowRoot.querySelector('[role="note"]');
+  assert.match(note.textContent, /eBag counts 167 orders for this account; its list has 167, 155 of them delivered\./);
+  assert.match(note.textContent, /12 not delivered/);
+});

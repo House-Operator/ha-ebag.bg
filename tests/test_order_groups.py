@@ -55,7 +55,8 @@ async def test_an_order_is_found_by_the_sites_id_in_any_case_and_by_its_key(
     by_id = history.order_products("718a1bafc21fa921")
     by_key = history.order_products(KEY)
 
-    assert by_id == by_key is not None
+    assert by_id is not None
+    assert by_id == by_key
     assert history.order_products("nope") is None
 
 

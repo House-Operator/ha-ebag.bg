@@ -347,7 +347,7 @@ export class EbagApp extends HTMLElement {
 
   /* Asks the address that did not display why, to put the reason in the cart. */
   async _probeImage(imageId, url) {
-    let reason = "the browser could not show it";
+    let reason;
     try {
       const response = await fetch(url);
       reason = response.ok

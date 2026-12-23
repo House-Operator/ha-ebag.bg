@@ -1141,3 +1141,155 @@ test("an add that eBag refuses with HTTP 400 is explained and not retried", asyn
   assert.match(text(app), /usually means the product is not in stock/);
   assert.equal(adds().length, 1, "tried once, never again by itself");
 });
+
+// ---- past orders: what was paid, today's prices, and ordering again ------------------------
+
+const ORDER_KEY = "2026-12-19|72.05";
+const PAST_LINES = [
+  { product_id: 4618, name: "Салата", name_en: null, image_id: null, unit_weight_text: "250 г", gone: false, quantity: "2.000", paid_unit_eur: "1.7900", paid_total_eur: "3.58" },
+  { product_id: 7, name: "Сирене", name_en: null, image_id: null, unit_weight_text: null, gone: false, quantity: "0.665", paid_unit_eur: "12.2900", paid_total_eur: "8.17" },
+  { product_id: 999, name: "Старо", name_en: null, image_id: null, unit_weight_text: null, gone: true, quantity: "1", paid_unit_eur: "3.00", paid_total_eur: "3.00" },
+];
+const PAST_ORDER = { key: ORDER_KEY, id: "718A1BAFC21FA921", date: "2026-12-19", total: "72.05", lines: PAST_LINES, lines_total: "14.75", checked: false };
+const CHECKED = {
+  ...PAST_ORDER, checked: true, buyable: 1, gone: 1, out_of_stock: 1, failed: 0,
+  paid_buyable_eur: "3.58", current_buyable_eur: "3.78", difference_eur: "0.20", unavailable_paid_eur: "11.17",
+  lines: [
+    { ...PAST_LINES[0], status: "ok", current_unit_eur: "1.89", current_total_eur: "3.78", difference_eur: "0.20" },
+    { ...PAST_LINES[1], status: "out_of_stock", back_on: "2027-01-05" },
+    { ...PAST_LINES[2], status: "gone" },
+  ],
+};
+
+async function mountOrders(extra = {}) {
+  const account = { ...ACCOUNT, latest_order: { id: "718A1BAFC21FA921", key: ORDER_KEY, date: "2026-12-19", time_slot: "от 13:00 до 14:00", total_eur: "72.05", delivered: true } };
+  const mounted = await mount({
+    "ebag/overview": { accounts: [account], unavailable: [], mappings: [], unknown: [], history: null, assets_version: "v" },
+    "ebag/orders": { orders: [{ key: ORDER_KEY, id: "718A1BAFC21FA921", date: "2026-12-19", total: "72.05", products: 3 }, { key: "2026-12-01|10.00", id: "OLD", date: "2026-12-01", total: "10.00", products: 1 }], unlinked: 0 },
+    "ebag/order": (m) => (m.current ? CHECKED : PAST_ORDER),
+    "ebag/reorder": () => ({ order: ORDER_KEY, results: [
+      { product_id: 4618, name: "Салата", status: "added", quantity: "2" },
+      { product_id: 7, name: "Сирене", status: "out_of_stock", back_on: "2027-01-05", quantity: "1" },
+      { product_id: 999, name: "Старо", status: "gone", quantity: "1" },
+    ] }),
+    ...extra,
+  });
+  await mounted.app._showView("overview");
+  await later(30);
+  const root = mounted.app.shadowRoot;
+  const section = () => root.querySelector('[aria-label="Past orders"]');
+  const pick = async (key) => {
+    const select = root.getElementById("ebag-past-order");
+    select.value = key;
+    select.dispatchEvent(new Event("change"));
+    await later(30);
+  };
+  const press = async (label) => {
+    [...section().querySelectorAll("button")].find((b) => b.textContent.startsWith(label)).click();
+    await later(30);
+  };
+  return { ...mounted, root, section, pick, press, asked: (type) => mounted.calls.filter((c) => c.type === type) };
+}
+
+test("the latest order shows its number and all its products with what was paid", async () => {
+  const { root } = await mountOrders();
+  const card = root.querySelector('[aria-label="Latest order"]');
+  assert.match(card.textContent, /718A1BAFC21FA921/);
+  assert.match(card.textContent, /3 products/);
+  assert.match(card.textContent, /Салата/);
+  assert.match(card.textContent, /2 × 1\.79 EUR = 3\.58 EUR/);
+  assert.match(card.textContent, /Старо/);
+});
+
+test("the orders are a drop-down; choosing one lists its products with the prices paid", async () => {
+  const { section, pick, asked } = await mountOrders();
+  const options = [...section().querySelectorAll("option")].map((o) => o.textContent);
+  assert.equal(options.length, 3, "a prompt and two orders");
+  assert.match(options[1], /72\.05 EUR · 718A1BAFC21FA921 · 3 products/);
+  await pick(ORDER_KEY);
+  assert.match(section().textContent, /Сирене/);
+  assert.match(section().textContent, /12\.29 EUR/);
+  assert.match(section().textContent, /Products paid: 14\.75 EUR \(the order's total/);
+  assert.equal(asked("ebag/order").some((c) => c.current === true), false, "no price is looked up until asked");
+});
+
+test("checking today's prices shows each product's price then and now, and the totals", async () => {
+  const { section, pick, press, asked } = await mountOrders();
+  await pick(ORDER_KEY);
+  await press("Check today's prices");
+  assert.equal(asked("ebag/order").filter((c) => c.current === true).length, 1);
+  const text = section().textContent;
+  assert.match(text, /Today 2 × 1\.89 EUR = 3\.78 EUR · ▲ 0\.20 EUR dearer/);
+  assert.match(text, /Not in stock now · expected/);
+  assert.match(text, /No longer on eBag/);
+  assert.match(text, /1 of 3 products can be bought today/);
+  assert.match(text, /Those cost 3\.58 EUR then and 3\.78 EUR today: 0\.20 EUR dearer/);
+  assert.match(text, /Not counted: 1 no longer on eBag, 1 not in stock now/);
+  assert.ok(section().querySelector(".item .trend.higher"), "dearer has its own class as well as the words");
+  assert.equal(section().querySelectorAll(".item.cannot-buy").length, 2);
+});
+
+test("a reorder asks first, then adds, and says what could not be added and why", async () => {
+  const { app, section, pick, press, asked } = await mountOrders();
+  await pick(ORDER_KEY);
+  await press("Check today's prices");
+  await press("Reorder the 1 available product");
+  assert.equal(asked("ebag/reorder").length, 0, "nothing is added before the person confirms");
+  assert.match(section().textContent, /Add 1 product to the cart\?/);
+  await press("Add to the cart");
+  const [call] = asked("ebag/reorder");
+  assert.equal(call.order, ORDER_KEY);
+  assert.equal(call.entry_id, "e1");
+  const text = section().textContent;
+  assert.match(text, /Added 1 product to the cart\./);
+  assert.match(text, /Сирене: not in stock now, expected /);
+  assert.match(text, /Старо: no longer on eBag/);
+  assert.equal(app._pastOrders.confirming, false);
+  assert.ok(asked("ebag/refresh").length >= 1, "the cart is read again afterwards");
+});
+
+test("cancelling the question adds nothing", async () => {
+  const { section, pick, press, asked } = await mountOrders();
+  await pick(ORDER_KEY);
+  await press("Reorder all 3 products");
+  assert.match(section().textContent, /those no longer sold are skipped/, "before the check it says so");
+  await press("Cancel");
+  assert.equal(asked("ebag/reorder").length, 0);
+  assert.doesNotMatch(section().textContent, /Add 3 products/);
+});
+
+test("a reorder that fails says so and nothing looks added", async () => {
+  const { section, pick, press } = await mountOrders({ "ebag/reorder": () => { throw new Error("eBag rejected the sign-in"); } });
+  await pick(ORDER_KEY);
+  await press("Reorder all 3 products");
+  await press("Add to the cart");
+  assert.match(section().textContent, /Could not reorder: eBag rejected the sign-in/);
+  assert.doesNotMatch(section().textContent, /Added/);
+});
+
+test("an order whose products were not read yet says so, with no buttons to reorder it", async () => {
+  const { section, pick } = await mountOrders({ "ebag/order": () => { throw new Error("The products of this order have not been read yet."); } });
+  await pick(ORDER_KEY);
+  assert.match(section().textContent, /have not been read yet/);
+  assert.equal([...section().querySelectorAll("button")].some((b) => /Reorder/.test(b.textContent)), false);
+});
+
+test("products already in the cart are not reported as a failed reorder when the cart cannot be read again", async () => {
+  const { section, pick, press } = await mountOrders({ "ebag/refresh": () => { throw new Error("eBag is busy"); } });
+  await pick(ORDER_KEY);
+  await press("Reorder all 3 products");
+  await press("Add to the cart");
+  const text = section().textContent;
+  assert.match(text, /Added 1 product to the cart\./);
+  assert.match(text, /could not be read again just now \(eBag is busy\)/);
+  assert.doesNotMatch(text, /Could not reorder/);
+});
+
+test("the latest order lists its products briefly, and today's prices only where an order is chosen", async () => {
+  const { root, pick, press } = await mountOrders();
+  await pick(ORDER_KEY);
+  await press("Check today's prices");
+  const latest = root.querySelector('[aria-label="Latest order"]');
+  assert.doesNotMatch(latest.textContent, /Today 2 ×/);
+  assert.match(latest.textContent, /2 × 1\.79 EUR = 3\.58 EUR/);
+});

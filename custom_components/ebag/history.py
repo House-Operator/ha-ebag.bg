@@ -184,6 +184,15 @@ class PriceHistory:
                 "id": lines.get("id"),
                 "total": lines.get("total"),
                 "products": {str(pid): str(qty) for pid, qty in lines.get("products", {}).items()},
+                # What each product cost in the order; absent from orders read before it was kept.
+                **(
+                    {
+                        "totals": {str(pid): str(t) for pid, t in lines["totals"].items()},
+                        "units": {str(pid): str(u) for pid, u in lines.get("units", {}).items()},
+                    }
+                    if "totals" in lines
+                    else {}
+                ),
             }
             for key, lines in data.get("order_lines", {}).items()
         }
@@ -215,7 +224,8 @@ class PriceHistory:
     def has_lines(self, key: str | None) -> bool:
         """Whether an order was read in full: its products kept and its prices worked out the
         current way. An order that was not is read again."""
-        return key is not None and key in self._order_lines and key in self._priced
+        lines = self._order_lines.get(key) if key is not None else None
+        return lines is not None and "totals" in lines and key in self._priced
 
     @property
     def unlinked_count(self) -> int:
@@ -255,6 +265,44 @@ class PriceHistory:
         for key, lines in self._order_lines.items():
             if key.casefold() == wanted or (lines["id"] or "").casefold() == wanted:
                 return {int(pid): Decimal(qty) for pid, qty in lines["products"].items()}
+        return None
+
+    def order(self, reference: str) -> dict[str, Any] | None:
+        """One order with its products and what each cost, by its key or the site's id.
+
+        None when no order matches or its products were not read in full yet. Each line has
+        the quantity bought, the price of one unit and of the whole line, as paid.
+        """
+        wanted = reference.strip().casefold()
+        for key, lines in self._order_lines.items():
+            if key.casefold() != wanted and (lines["id"] or "").casefold() != wanted:
+                continue
+            if not self.has_lines(key) or key not in self._orders:
+                return None
+            found = []
+            for pid, quantity in lines["products"].items():
+                product = self._products.get(int(pid))
+                found.append(
+                    {
+                        "product_id": int(pid),
+                        "name": product.name if product else pid,
+                        "name_en": product.name_en if product else None,
+                        "image_id": product.image_id if product else None,
+                        "unit_weight_text": product.unit_weight_text if product else None,
+                        "gone": bool(product and product.gone),
+                        "quantity": quantity,
+                        "paid_unit_eur": lines["units"].get(pid),
+                        "paid_total_eur": lines["totals"][pid],
+                    }
+                )
+            return {
+                "key": key,
+                "id": lines["id"],
+                "date": self._orders[key].isoformat(),
+                "total": lines["total"],
+                "lines": found,
+                "lines_total": str(sum((Decimal(t) for t in lines["totals"].values()), Decimal(0))),
+            }
         return None
 
     def products(self) -> list[KnownProduct]:
@@ -398,14 +446,19 @@ class PriceHistory:
 
     def _link_order(self, key: str, detail: OrderDetail, order_id: str | None) -> None:
         products: dict[str, Decimal] = {}
+        totals: dict[str, Decimal] = {}
+        units: dict[str, Decimal] = {}
         for line in detail.lines:
-            products[str(line.product_id)] = products.get(str(line.product_id), Decimal(0)) + (
-                line.quantity
-            )
+            pid = str(line.product_id)
+            products[pid] = products.get(pid, Decimal(0)) + line.quantity
+            totals[pid] = totals.get(pid, Decimal(0)) + line.total_eur
+            units[pid] = line.unit_price_eur
         self._order_lines[key] = {
             "id": order_id,
             "total": str(detail.final_amount_eur) if detail.final_amount_eur is not None else None,
             "products": {pid: str(qty) for pid, qty in products.items()},
+            "totals": {pid: str(total) for pid, total in totals.items()},
+            "units": {pid: str(unit) for pid, unit in units.items()},
         }
 
     def observe(

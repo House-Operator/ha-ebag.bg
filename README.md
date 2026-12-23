@@ -256,6 +256,34 @@ price always comes from eBag; the history is only what it is compared with.
 - The history is shared by all accounts, so a product bought through one account is
   compared with what any account paid for it.
 
+### Past orders and ordering again
+
+The panel's **Overview** shows the **latest order** with its number (the one eBag shows for the
+order) and every product in it with what was paid. Under it, **Order again** has a drop-down of
+all the orders that were read.
+
+- **Choosing an order** lists its products, each with the quantity, the price of one unit and
+  what the line cost, and the total of the products. The order's own total can be higher or
+  lower (delivery, discounts); then both are shown.
+- **Check today's prices** asks eBag about each product of the order (one request per product,
+  a few at a time) and shows, beside what was paid, today's price and whether it is dearer or
+  cheaper (▲ ▼ ● and words, as well as colour). The comparison is like for like: today's price of
+  the quantity that was bought. The totals compare only the products that can be bought today.
+- **Products that cannot be bought** are told apart and left out of that comparison, with what
+  they cost then: *No longer on eBag* (the product's page is gone) and *Not in stock now* (with
+  the day it is expected, when eBag says). A product that could not be asked about (eBag did not
+  answer) says so too.
+- **Reorder** asks first ("Add 8 products to the cart?"). Then each product is looked up again,
+  and only those that can be bought are added; the answer lists what was added and what was not
+  and why. A product sold by weight (bought as 0.665 kg) goes in as the next whole unit (1). One
+  product that fails does not stop the others. The panel then reads the cart again. Products
+  already in the cart are added to, not replaced: **check the quantities in the Cart page**.
+- The prices paid per product are kept from this version on, so after an update every order is
+  read again once in the background (like the first import); an order appears in the drop-down
+  when it has been read again. Orders that are not delivered yet are not listed.
+- The panel commands behind it are `ebag/order` (an order's products, optionally with today's
+  prices) and `ebag/reorder`.
+
 ### Receiving an order
 
 On the *Barcodes* page, *Products from your orders* has an order box: type an order number as

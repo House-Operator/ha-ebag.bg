@@ -93,6 +93,8 @@ export class EbagApp extends HTMLElement {
     this._mappingUi = { query: "", filter: "all", editing: null, removing: null, draft: { barcode: "", product: "" } };
     // The products bought before, as the Barcodes page lists them (loaded a page at a time).
     this._orderList = { orders: [], unlinked: 0, loaded: false }; // orders to group the products by
+    // The Overview's past orders: the one chosen, what was read of each (by key), and what a reorder did.
+    this._pastOrders = { selected: "", details: new Map(), confirming: false, reordering: false, result: null };
     this._catalog = { order: "", orderText: "", query: "", filter: "unmapped", page: null, loading: false, error: null, drafts: new Map(), paint: null, timer: null, ticket: 0 };
     this.attachShadow({ mode: "open" });
   }
@@ -138,6 +140,14 @@ export class EbagApp extends HTMLElement {
       this._recheckTimer = setTimeout(() => this._load(), RECHECK_MS);
     }
     this._render();
+    this._loadLatestOrder();
+    if (!this._orderList.loaded) this._ordersLoad();
+  }
+
+  /* Reads the products of the account's latest order, for the Overview. */
+  _loadLatestOrder() {
+    const key = this._account?.latest_order?.key;
+    if (key && this._account.latest_order.delivered) this._loadOrder(key);
   }
 
   get _account() {
@@ -608,6 +618,8 @@ export class EbagApp extends HTMLElement {
     this._status = dropped
       ? { text: "Quantity changes that were not sent yet were discarded.", kind: "" }
       : null;
+    Object.assign(this._pastOrders, { selected: "", confirming: false, result: null });
+    this._loadLatestOrder();
     this._sync();
   }
 
@@ -800,6 +812,65 @@ export class EbagApp extends HTMLElement {
     else run();
   }
 
+  /* What was read of an order: {status: "loading"|"ok"|"error", detail, error, checking}. */
+  _orderEntry(key) {
+    return this._pastOrders.details.get(key) ?? null;
+  }
+
+  /* Reads the products of an order with what was paid, once; `current` also asks eBag for
+   * today's prices and whether each product can be bought (a request per product). */
+  async _loadOrder(key, { current = false } = {}) {
+    const state = this._pastOrders;
+    const before = state.details.get(key);
+    if (!current && before && before.status !== "error") return;
+    if (before?.checking) return;
+    state.details.set(key, { ...(before ?? { detail: null, error: null }), status: before?.detail ? "ok" : "loading", checking: current });
+    this._render();
+    try {
+      const detail = await this._ws("ebag/order", { order: key, entry_id: this._entryId, current });
+      state.details.set(key, { status: "ok", detail, error: null, checking: false });
+    } catch (err) {
+      const text = err.message || String(err);
+      state.details.set(key, { status: before?.detail ? "ok" : "error", detail: before?.detail ?? null, error: text, checking: false });
+    }
+    this._render();
+  }
+
+  _selectPastOrder(key) {
+    const state = this._pastOrders;
+    state.selected = key;
+    state.confirming = false;
+    state.result = null;
+    this._render();
+    if (key) this._loadOrder(key);
+  }
+
+  /* Puts the products of the order in the cart, those that can be bought; says what was left. */
+  async _reorder(key, productIds = null) {
+    const state = this._pastOrders;
+    state.confirming = false;
+    state.reordering = true;
+    this._render();
+    try {
+      const answer = await this._ws("ebag/reorder", {
+        entry_id: this._entryId,
+        order: key,
+        ...(productIds ? { product_ids: productIds } : {}),
+      });
+      state.result = { order: key, results: answer.results };
+      // The products are in the cart already; if the cart cannot be read now, say that, not
+      // that the reorder failed.
+      await this._fetchAccount().catch((err) => {
+        state.result.refreshError = err.message || String(err);
+      });
+    } catch (err) {
+      state.result = { order: key, results: [], error: err.message || String(err) };
+    } finally {
+      state.reordering = false;
+      this._render();
+    }
+  }
+
   /* Reads the list of orders the products can be grouped by. */
   async _ordersLoad() {
     try {
@@ -809,6 +880,7 @@ export class EbagApp extends HTMLElement {
       this._orderList = { ...this._orderList, loaded: true };
     }
     this._catalog.paint?.();
+    if (this._view === "overview") this._render();
   }
 
   /* Shows only the products of the order the text names (all products when it is empty). A

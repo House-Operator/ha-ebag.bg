@@ -80,12 +80,13 @@ async def test_overview_reports_the_latest_order_only_as_far_as_the_site_says(
     order = (await _account(hass, hass_ws_client))["latest_order"]
 
     assert order == {
+        "id": "order-c",
+        "key": "2026-12-20|62.35",
         "date": "2026-12-20",
         "time_slot": "от 17:00 до 18:00",
         "total_eur": "62.35",
         "delivered": True,
     }
-    assert "order_id" not in order
 
 
 async def test_no_orders_means_no_latest_order(

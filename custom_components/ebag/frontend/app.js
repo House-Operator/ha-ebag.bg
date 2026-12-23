@@ -31,11 +31,15 @@ import {
 import { Decoder, LIVE_PLANS, PHOTO_PLANS } from "./lib/decoder.js";
 import { formatQuantity, roundQuantity } from "./lib/format.js";
 import { readPriceSize, writePriceSize } from "./lib/price-size.js";
+import { restoreScroll, saveScroll } from "./lib/scroll.js";
 import { barcodesPage } from "./pages/barcodes.js";
 import { cartCard } from "./pages/cart.js";
 import { overviewPage } from "./pages/overview.js";
 import { confirmationParts, scanCard } from "./pages/scanner.js";
 import { STYLE } from "./styles.js";
+
+// The boxes of the panel that scroll by themselves; their position is kept when it is drawn again.
+const SCROLL_BOXES = ".past-lines, .price-pop, .table-wrap";
 
 export class EbagApp extends HTMLElement {
   constructor() {
@@ -1441,7 +1445,14 @@ export class EbagApp extends HTMLElement {
   /* Products in the cart that no barcode is mapped to yet: scan one to map it. */
   /* The next scan maps to this product. */
 
+  /* Draws the panel again, with the page left where it was scrolled. */
   _render() {
+    const saved = saveScroll(this, this.shadowRoot, SCROLL_BOXES);
+    this._draw();
+    restoreScroll(saved, this.shadowRoot, SCROLL_BOXES);
+  }
+
+  _draw() {
     // Keep the running video element when only the lists change.
     const keepVideo = this._stream ? this.shadowRoot.querySelector("video") : null;
     const root = this.shadowRoot;

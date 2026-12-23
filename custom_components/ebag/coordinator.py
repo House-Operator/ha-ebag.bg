@@ -5,12 +5,15 @@ from __future__ import annotations
 import logging
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
+from typing import Any
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import ConfigEntryAuthFailed
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
+from homeassistant.util import dt as dt_util
 
+from .active_order import active_order
 from .api import Cart, EbagAuthError, EbagClient, EbagError, OrderSummary, Profile
 from .const import CONF_SCAN_INTERVAL, DEFAULT_SCAN_INTERVAL, DOMAIN
 from .history import DATA_HISTORY
@@ -33,6 +36,26 @@ class EbagData:
     profile: Profile
     orders: tuple[OrderSummary, ...]
     cart: Cart
+    # What the site says about the active order's page, as it sent it; None when there is no
+    # active order or the page could not be read.
+    active_raw: dict[str, Any] | None = None
+
+    @property
+    def active_order(self) -> OrderSummary | None:
+        """The order that is on its way, if there is one."""
+        return active_order(self.orders, dt_util.now().date())
+
+    @property
+    def open_orders(self) -> int:
+        """How many orders are not delivered yet (the active one included)."""
+        today = dt_util.now().date() - timedelta(days=1)
+        return sum(
+            1
+            for order in self.orders
+            if not order.is_finished
+            and not order.is_additional
+            and (order.shipping_date is None or order.shipping_date >= today)
+        )
 
     @property
     def latest_order(self) -> OrderSummary | None:
@@ -77,7 +100,25 @@ class EbagDataUpdateCoordinator(DataUpdateCoordinator[EbagData]):
             raise UpdateFailed(f"Error talking to eBag: {err}") from err
         self._update_price_history(orders, cart)
         self.last_success = datetime.now(UTC)
-        return EbagData(profile=profile, orders=tuple(orders), cart=cart)
+        active = active_order(tuple(orders), dt_util.now().date())
+        return EbagData(
+            profile=profile,
+            orders=tuple(orders),
+            cart=cart,
+            active_raw=await self._read_active_order(active),
+        )
+
+    async def _read_active_order(self, order: OrderSummary | None) -> dict[str, Any] | None:
+        """The page of the active order; failing to read it never fails the update."""
+        if order is None:
+            return None
+        try:
+            return await self._client.async_get_order_raw(order)
+        except EbagAuthError as err:
+            raise ConfigEntryAuthFailed("eBag rejected the stored credentials") from err
+        except EbagError as err:
+            _LOGGER.debug("Could not read the active order: %s", err)
+            return None
 
     def _update_price_history(self, orders: list[OrderSummary], cart: Cart) -> None:
         """Note today's cart prices, and read delivered orders the history does not have."""

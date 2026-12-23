@@ -18,6 +18,8 @@ from homeassistant.const import EntityCategory
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
+from .active_order import attributes as active_order_attributes
+from .active_order import state as active_order_state
 from .barcodes import DATA_BARCODES, BarcodeStore
 from .cart_view import cart_as_list
 from .coordinator import EbagConfigEntry, EbagData, EbagDataUpdateCoordinator
@@ -58,6 +60,12 @@ def _cart_attributes(
     return {"items": cart_as_list(data.cart, barcodes, history)}
 
 
+def _active_order_attributes(
+    data: EbagData, barcodes: BarcodeStore, history: PriceHistory | None
+) -> dict[str, Any]:
+    return active_order_attributes(data.active_order, data.active_raw, max(0, data.open_orders - 1))
+
+
 SENSORS: tuple[EbagSensorEntityDescription, ...] = (
     EbagSensorEntityDescription(
         key="order_count",
@@ -82,6 +90,14 @@ SENSORS: tuple[EbagSensorEntityDescription, ...] = (
         device_class=SensorDeviceClass.MONETARY,
         native_unit_of_measurement=CURRENCY,
         value_fn=_latest_order_total,
+    ),
+    EbagSensorEntityDescription(
+        key="active_order",
+        translation_key="active_order",
+        device_class=SensorDeviceClass.ENUM,
+        options=["active", "none"],
+        value_fn=lambda data: active_order_state(data.active_order),
+        attributes_fn=_active_order_attributes,
     ),
     EbagSensorEntityDescription(
         key="cart_items",
@@ -121,8 +137,8 @@ class EbagSensor(EbagEntity, SensorEntity):
     """A single eBag account value as a sensor."""
 
     entity_description: EbagSensorEntityDescription
-    # The cart lines can be long; keep them out of the recorder database.
-    _unrecorded_attributes = frozenset({"items"})
+    # Long lists, and what is personal, are kept out of the recorder database.
+    _unrecorded_attributes = frozenset({"items", "products", "details", "phone"})
 
     def __init__(
         self,

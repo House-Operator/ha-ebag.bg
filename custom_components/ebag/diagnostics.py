@@ -8,6 +8,7 @@ from homeassistant.components.diagnostics import async_redact_data
 from homeassistant.const import CONF_EMAIL, CONF_PASSWORD
 from homeassistant.core import HomeAssistant
 
+from .active_order import shape
 from .const import CONF_OTP_SECRET, CONF_SESSION_ID
 from .coordinator import EbagConfigEntry
 
@@ -25,4 +26,12 @@ async def async_get_config_entry_diagnostics(
         "orders_listed": len(data.orders),
         "has_profile_picture": data.profile.avatar_url is not None,
         "cart_items": data.cart.item_count,
+        # The kinds of values on the active order's page, never the values themselves.
+        "active_order": {
+            "status": data.active_order.status if data.active_order else None,
+            "tracking_status_set": bool(data.active_order and data.active_order.tracking_status),
+            "payment_status": data.active_order.payment_status if data.active_order else None,
+            "payment_method": data.active_order.payment_method if data.active_order else None,
+            "page_shape": shape(data.active_raw) if data.active_raw is not None else None,
+        },
     }

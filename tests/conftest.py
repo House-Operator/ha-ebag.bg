@@ -332,6 +332,7 @@ def make_client_mock() -> MagicMock:
             load_fixture("order_detail.json"), order.shipping_date
         )
     )
+    instance.async_get_order_raw = AsyncMock(return_value={})
     instance.async_get_cart = AsyncMock(
         return_value=Cart.from_api(load_fixture("cart_filled.json"))
     )

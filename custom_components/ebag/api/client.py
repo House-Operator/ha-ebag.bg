@@ -195,6 +195,16 @@ class EbagClient:
         raw = await self._call("GET", f"/orders/{order.order_id}/details/json")
         return OrderDetail.from_api(raw, order.shipping_date)
 
+    async def async_get_order_raw(self, order: OrderSummary) -> dict[str, Any]:
+        """Return everything the site says about one order, as it sent it.
+
+        For an order that is not delivered yet, whose page shows more than its products.
+        """
+        raw = await self._call("GET", f"/orders/{order.order_id}/details/json")
+        if not isinstance(raw, dict):
+            raise EbagParseError("The order detail is not an object")
+        return raw
+
     async def async_get_cart(self) -> Cart:
         """Return the current cart."""
         cart = Cart.from_api(await self._call("GET", "/cart/json"))

@@ -2,13 +2,17 @@
 
 from __future__ import annotations
 
+import logging
+
 from aiohttp import CookieJar
 from homeassistant.const import CONF_EMAIL, CONF_PASSWORD
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers.aiohttp_client import async_create_clientsession
+from homeassistant.helpers.storage import Store
 from homeassistant.helpers.typing import ConfigType
 
+from . import blueprint_files
 from .api import Credentials, EbagClient
 from .barcodes import DATA_BARCODES, BarcodeStore
 from .const import CONF_OTP_SECRET, CONF_SESSION_ID, DOMAIN, PLATFORMS
@@ -19,6 +23,8 @@ from .services import async_register_services
 from .session_store import ConfigEntrySessionStore
 
 CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
+
+_LOGGER = logging.getLogger(__name__)
 
 
 async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
@@ -31,7 +37,30 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
     hass.data[DATA_HISTORY] = history
     async_register_services(hass)
     await async_setup_frontend(hass)
+    await _async_sync_blueprints(hass)
     return True
+
+
+async def _async_sync_blueprints(hass: HomeAssistant) -> None:
+    """Install the shipped blueprints, or update the ones that were installed.
+
+    What to write is decided in `blueprint_files`. A replaced file reaches the automations
+    made from it only when they reload, so they are reloaded now when the automation
+    integration is up, rather than at the next restart.
+    """
+    store: Store[dict[str, str]] = Store(hass, 1, f"{DOMAIN}_blueprints")
+    try:
+        record = await store.async_load() or {}
+        plan = await hass.async_add_executor_job(
+            blueprint_files.sync, hass.config.config_dir, record
+        )
+    except OSError as err:
+        _LOGGER.warning("Could not install the eBag blueprints: %s", err)
+        return
+    if plan.record != record:
+        await store.async_save(plan.record)
+    if plan.replaces and hass.services.has_service("automation", "reload"):
+        await hass.services.async_call("automation", "reload", blocking=False)
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: EbagConfigEntry) -> bool:

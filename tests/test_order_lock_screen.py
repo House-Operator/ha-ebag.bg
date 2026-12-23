@@ -15,7 +15,9 @@ from homeassistant.setup import async_setup_component
 from homeassistant.util import dt as dt_util
 from pytest_homeassistant_custom_component.common import MockConfigEntry, async_fire_time_changed
 
-BLUEPRINT = Path(__file__).parent.parent / "blueprints/automation/ebag/order_lock_screen.yaml"
+BLUEPRINT = (
+    Path(__file__).parent.parent / "custom_components/ebag/blueprints/order_lock_screen.yaml"
+)
 SENSOR = "sensor.ebag_test_active_order"
 NOTIFY = "mobile_app_test_phone"
 
@@ -105,14 +107,12 @@ async def test_an_active_order_shows_its_stage_slot_and_countdown(
     assert len(sent) == 1
     call = sent[0].data
     card = call["data"]
-    assert call["title"] == "eBag"
-    assert call["message"].startswith("Подготвяме поръчката ти")
-    assert "добавяне до" in call["message"]
-    assert "86.21\u00a0€" in call["message"]
+    assert call["title"].startswith("eBag · ")
+    assert call["message"] == "Събира се · 86.21\u00a0€"
     assert card["tag"] == "ebag-order-ORDER1"
     assert card["live_update"] is True
     assert (card["progress"], card["progress_max"]) == (2, 4)
-    assert card["critical_text"].startswith("Събира се")
+    assert card["critical_text"] == "Събира се"
     assert card["chronometer"] is True
     assert 7000 < card["when"] <= 7200  # the slot starts in two hours
     assert card["when_relative"] is True
@@ -137,7 +137,6 @@ async def test_the_countdown_goes_to_the_end_once_the_slot_has_started(
     await hass.async_block_till_done()
 
     assert 2900 < sent[0].data["data"]["when"] <= 3000
-    assert "добавяне" not in sent[0].data["message"]
 
 
 @pytest.mark.parametrize(
@@ -170,7 +169,8 @@ async def test_a_card_missing_its_details_is_still_shown(
     await hass.async_block_till_done()
 
     card = sent[0].data["data"]
-    assert sent[0].data["message"].startswith("Поръчка")
+    assert sent[0].data["title"] == "eBag"
+    assert sent[0].data["message"] == "Потвърдена"
     assert card["chronometer"] is False
     assert card["progress"] == 1
 

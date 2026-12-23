@@ -7,7 +7,6 @@ is slow, still gets the first part.
 
 from __future__ import annotations
 
-import logging
 from decimal import Decimal, InvalidOperation
 from typing import Any
 from urllib.parse import urlencode
@@ -22,8 +21,6 @@ from .barcodes import BarcodeStore
 from .catalog import known_products_page
 from .history import PriceHistory
 
-_LOGGER = logging.getLogger(__name__)
-
 # The website's own search service. Its application id and key are the public, search-only
 # ones that every visitor's browser is given; they cannot change anything.
 SEARCH_URL = "https://jmjmdq9hhx-dsn.algolia.net/1/indexes/*/queries"
@@ -32,7 +29,6 @@ SEARCH_KEY = "42ca9458d9354298c7016ce9155d8481"
 SEARCH_INDEX = "products"
 TIMEOUT = aiohttp.ClientTimeout(total=8)
 MAX_LIVE_HITS = 30
-MAX_BODY_BYTES = 2_000_000
 
 
 class SearchError(Exception):

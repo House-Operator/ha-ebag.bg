@@ -39,17 +39,32 @@ The **Active order** sensor is `active` while an order is open and `none` otherw
 order counts as open while it is not delivered and its delivery day is today or later (or
 was yesterday, for late-evening slots). Add-on orders are not counted separately.
 
-Attributes: `order_id`, `payment_id` (when different), `delivery_date`, `delivery_slot`,
-`delivery_start`, `delivery_end`, `total_eur`, `order_status`, `tracking_status`,
-`payment_status`, `payment_method` (the site's raw codes), `can_pay`, `other_open_orders`,
-and from the order's page: `products`, `products_count`, `products_total_eur` and
-`details`, a flat copy of every other plain value the page returns (recipient, address,
-payment, edit deadline and so on).
+Attributes, named as the site names them:
 
-Only delivered orders had been seen when this was written, so the names inside `details`
-and the meaning of the status codes are not mapped yet. The integration's diagnostics
-list the page's field names and types (never values) under `active_order.page_shape`.
-`phone`, `products`, `items` and `details` are kept out of the recorder.
+- **Order:** `order_id`, `payment_id` (when different), `status` (`new`, `out_for_delivery`,
+  `rejected`, `finished`), `ordered_at`, `items_count`, `other_open_orders`.
+- **Progress:** `stage` (`confirmed`, `picking`, `ready_for_transit`, `in_transit`,
+  `delivered`, `cancelled`), `headline` (the site's words, e.g. "Подготвяме поръчката ти")
+  and `next_step`. `tracking` appears once the site has more to say (courier, delay).
+- **Delivery:** `delivery_date`, `delivery_slot`, `delivery_start`, `delivery_end` (the slot
+  you chose) and `expected_start`, `expected_end` (the wider window the site shows).
+- **Money:** `total_eur`, `paid_eur`, `amount_due_eur`, `savings_eur`, `discount_eur`,
+  `voucher_discount_eur`, `tip_eur`.
+- **Payment:** `paid`, `payment_status` (`paid`, `unpaid`, `initialized`, `failed`,
+  `cancelled`), `payment_method` (e.g. `Apple Pay`), `can_pay`, `pay_button_text`.
+- **Changes:** `add_products_until`, `can_add_products`, `can_move_order`.
+- **Preferences:** `substitution_choice` (the site's code), `earlier_delivery_requested`,
+  `contactless_delivery`, `returns_empty_bags`, `invoice_requested`, `note`.
+- **Recipient:** `recipient`, `phone`, `address`.
+- **Products:** `products` (id, name, quantity, line total), `products_count`,
+  `products_total_eur`, `missing_items` (how many, when the site reports any).
+
+Recipient, phone, address, note, products and tracking are kept out of the recorder.
+
+The codes were read from the site's own page for a new, paid order (Apple Pay). The shape of
+the `tracking` data once a courier is assigned, and the codes for `substitution_choice`,
+have not been seen. The diagnostics list the names and types (never values) of both pages
+under `active_order`.
 
 ## Cart actions
 

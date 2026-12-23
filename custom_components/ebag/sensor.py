@@ -63,7 +63,9 @@ def _cart_attributes(
 def _active_order_attributes(
     data: EbagData, barcodes: BarcodeStore, history: PriceHistory | None
 ) -> dict[str, Any]:
-    return active_order_attributes(data.active_order, data.active_raw, max(0, data.open_orders - 1))
+    return active_order_attributes(
+        data.active_order, data.active_raw, max(0, data.open_orders - 1), data.active_tracking
+    )
 
 
 SENSORS: tuple[EbagSensorEntityDescription, ...] = (
@@ -138,7 +140,9 @@ class EbagSensor(EbagEntity, SensorEntity):
 
     entity_description: EbagSensorEntityDescription
     # Long lists, and what is personal, are kept out of the recorder database.
-    _unrecorded_attributes = frozenset({"items", "products", "details", "phone"})
+    _unrecorded_attributes = frozenset(
+        {"items", "products", "phone", "recipient", "address", "tracking", "note"}
+    )
 
     def __init__(
         self,

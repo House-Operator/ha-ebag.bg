@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
@@ -39,6 +40,8 @@ class EbagData:
     # What the site says about the active order's page, as it sent it; None when there is no
     # active order or the page could not be read.
     active_raw: dict[str, Any] | None = None
+    # Likewise for the order's tracking page.
+    active_tracking: dict[str, Any] | None = None
 
     @property
     def active_order(self) -> OrderSummary | None:
@@ -105,15 +108,22 @@ class EbagDataUpdateCoordinator(DataUpdateCoordinator[EbagData]):
             profile=profile,
             orders=tuple(orders),
             cart=cart,
-            active_raw=await self._read_active_order(active),
+            active_raw=await self._read_active_order(active, self._client.async_get_order_raw),
+            active_tracking=await self._read_active_order(
+                active, self._client.async_get_order_tracking
+            ),
         )
 
-    async def _read_active_order(self, order: OrderSummary | None) -> dict[str, Any] | None:
-        """The page of the active order; failing to read it never fails the update."""
+    async def _read_active_order(
+        self,
+        order: OrderSummary | None,
+        read: Callable[[OrderSummary], Awaitable[dict[str, Any]]],
+    ) -> dict[str, Any] | None:
+        """A page of the active order; failing to read it never fails the update."""
         if order is None:
             return None
         try:
-            return await self._client.async_get_order_raw(order)
+            return await read(order)
         except EbagAuthError as err:
             raise ConfigEntryAuthFailed("eBag rejected the stored credentials") from err
         except EbagError as err:

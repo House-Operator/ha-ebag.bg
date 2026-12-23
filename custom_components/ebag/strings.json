@@ -110,6 +110,13 @@
       },
       "unseen_notifications": {
         "name": "Unseen notifications"
+      },
+      "active_order": {
+        "name": "Active order",
+        "state": {
+          "active": "On its way",
+          "none": "None"
+        }
       }
     }
   },

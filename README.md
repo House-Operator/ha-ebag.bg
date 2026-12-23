@@ -23,15 +23,33 @@ sign-in session and its own set of entities.
 | Latest order date | Shipping date of the most recent order |
 | Latest order delivery slot | Delivery slot of that order, e.g. `от 13:00 до 14:00` |
 | Latest order total | Amount of that order in EUR |
+| Active order | `active` while an order is open (placed, not yet delivered), otherwise `none`. See below |
 | Cart items | Number of lines in the cart. The `items` attribute lists each line: product ID, name (Bulgarian and English), weight, quantity, unit price, line total, availability, picture URL and the mapped barcode(s) |
 | Cart total | Cart total in EUR |
 | Delivery subscription (binary sensor) | On while a delivery subscription is active |
 | Unseen notifications | Unread notifications (diagnostic) |
 
-Only what the website's own data shows is implemented. Order status, the contents of an
-order and live delivery tracking are not supported yet, because their data has not been
-seen. Data is refreshed every
+Only what the website's own data shows is implemented. Live delivery tracking is not
+supported yet, because its data has not been seen. Data is refreshed every
 5 minutes by default (configurable in the options).
+
+## Active order
+
+The **Active order** sensor is `active` while an order is open and `none` otherwise. An
+order counts as open while it is not delivered and its delivery day is today or later (or
+was yesterday, for late-evening slots). Add-on orders are not counted separately.
+
+Attributes: `order_id`, `payment_id` (when different), `delivery_date`, `delivery_slot`,
+`delivery_start`, `delivery_end`, `total_eur`, `order_status`, `tracking_status`,
+`payment_status`, `payment_method` (the site's raw codes), `can_pay`, `other_open_orders`,
+and from the order's page: `products`, `products_count`, `products_total_eur` and
+`details`, a flat copy of every other plain value the page returns (recipient, address,
+payment, edit deadline and so on).
+
+Only delivered orders had been seen when this was written, so the names inside `details`
+and the meaning of the status codes are not mapped yet. The integration's diagnostics
+list the page's field names and types (never values) under `active_order.page_shape`.
+`phone`, `products`, `items` and `details` are kept out of the recorder.
 
 ## Cart actions
 

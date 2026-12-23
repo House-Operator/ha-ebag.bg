@@ -85,6 +85,10 @@ def _int(value: Any, default: int = 0) -> int:
     return value if isinstance(value, int) and not isinstance(value, bool) else default
 
 
+def _optional_int(value: Any) -> int | None:
+    return value if isinstance(value, int) and not isinstance(value, bool) else None
+
+
 def _amount(value: Any) -> Decimal | None:
     """Parse a decimal string such as "12.34"; None when missing or malformed."""
     try:
@@ -141,6 +145,14 @@ class OrderSummary:
     time_slot: str | None
     total_eur: Decimal | None
     status: int | None = None
+    # More of what the list says about an order (what the site calls these is kept in the names).
+    tracking_status: str | None = None
+    payment_status: int | None = None
+    payment_method: int | None = None
+    pay_id: str | None = None
+    phone: str | None = None
+    is_additional: bool = False
+    can_pay: bool = False  # the site shows a button to pay (more) for the order
 
     @property
     def is_finished(self) -> bool:
@@ -171,6 +183,13 @@ class OrderSummary:
             time_slot=_text(order.get("time_slot_display")),
             total_eur=_amount(order.get("final_amount_eur")),
             status=order["order_status"] if isinstance(order.get("order_status"), int) else None,
+            tracking_status=_text(order.get("tracking_status")),
+            payment_status=_optional_int(order.get("last_payment_status")),
+            payment_method=_optional_int(order.get("last_payment_method")),
+            pay_id=_text(order.get("pay_encrypted_id")),
+            phone=_text(order.get("phone")),
+            is_additional=order.get("is_additional_order") is True,
+            can_pay=order.get("show_pay_button") is True,
         )
 
 

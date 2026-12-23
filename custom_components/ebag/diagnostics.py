@@ -33,5 +33,8 @@ async def async_get_config_entry_diagnostics(
             "payment_status": data.active_order.payment_status if data.active_order else None,
             "payment_method": data.active_order.payment_method if data.active_order else None,
             "page_shape": shape(data.active_raw) if data.active_raw is not None else None,
+            "tracking_shape": (
+                shape(data.active_tracking) if data.active_tracking is not None else None
+            ),
         },
     }

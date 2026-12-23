@@ -1,9 +1,9 @@
 """The order that is on its way: what the site says about it, as a sensor's attributes.
 
-The list of orders says when it is to be delivered, its total and its status; the order's own
-page says more (its products, and whatever else the site shows there). Which names the site
-uses for the rest is not known for certain, so everything the page has besides the products is
-also kept, flattened, under `details`, and nothing is invented.
+The list of orders says when it is to be delivered, its total and its status. The order's own
+page adds who it is for, how it is paid, until when products can be added and its products, and
+a second small page tells how far the preparation has come. The names and the codes below are
+the ones the site's own page uses for them.
 """
 
 from __future__ import annotations
@@ -21,6 +21,32 @@ NONE = "none"
 
 MAX_DETAILS = 80
 MAX_TEXT = 300
+
+# `order_status`, `last_payment_status` and `last_payment_method` as the site's page names them.
+ORDER_STATUS = {0: "new", 2: "out_for_delivery", 3: "rejected", 4: "finished"}
+PAYMENT_STATUS = {0: "initialized", 1: "paid", 2: "failed", 3: "cancelled"}
+PAYMENT_METHOD = {
+    3: "On delivery",
+    6: "On delivery",
+    11: "On delivery",
+    10: "Card",
+    12: "Postbank",
+    13: "Apple Pay",
+    16: "Google Pay",
+    4: "PayPal",
+    5: "ePay",
+    14: "IIRIS pay",
+}
+PAY_ON_DELIVERY = 3
+# How far the order has come, with the site's own words for it and for what follows.
+STAGES = {
+    "confirmed": ("Поръчката ти е потвърдена", "Следва: събиране на поръчката"),
+    "picking": ("Подготвяме поръчката ти", "Следва: вземане от куриер"),
+    "ready_for_transit": ("Поръчката ти е готова за доставка", "Следва: доставка"),
+    "in_transit": ("Куриерът е на път", None),
+    "delivered": ("Поръчката ти е доставена", None),
+    "cancelled": ("Поръчката е отказана", None),
+}
 _SLOT = re.compile(r"(\d{1,2}):(\d{2})\D+(\d{1,2}):(\d{2})")
 
 
@@ -97,13 +123,37 @@ def state(order: OrderSummary | None) -> str:
     return ACTIVE if order else NONE
 
 
+def order_status(code: int | None, stage: str | None = None) -> str | None:
+    """The site shows a new order as out for delivery once the courier is on the way."""
+    if code == 0 and stage == "in_transit":
+        code = 2
+    return ORDER_STATUS.get(code) if code is not None else None
+
+
+def payment_status(status: int | None, method: int | None, finished: bool) -> str | None:
+    """Paying on delivery is unpaid until the order is delivered."""
+    if method == PAY_ON_DELIVERY:
+        if status == 0:
+            return "unpaid"
+        if finished:
+            return "paid"
+    return PAYMENT_STATUS.get(status) if status is not None else None
+
+
 def attributes(
-    order: OrderSummary | None, raw: dict[str, Any] | None, others: int = 0
+    order: OrderSummary | None,
+    raw: dict[str, Any] | None,
+    others: int = 0,
+    tracking: dict[str, Any] | None = None,
+    now: datetime | None = None,
 ) -> dict[str, Any]:
     """What the sensor says about the active order (nothing when there is none)."""
     if order is None:
         return {}
     start, end = delivery_window(order.shipping_date, order.time_slot)
+    stage = _text(tracking.get("status")) if tracking else None
+    stage = stage or order.tracking_status
+    headline, next_step = STAGES.get(stage or "", (None, None))
     found: dict[str, Any] = {
         "order_id": order.order_id,
         "payment_id": order.pay_id if order.pay_id and order.pay_id != order.order_id else None,
@@ -112,21 +162,84 @@ def attributes(
         "delivery_start": start.isoformat() if start else None,
         "delivery_end": end.isoformat() if end else None,
         "total_eur": str(order.total_eur) if order.total_eur is not None else None,
-        "order_status": order.status,
-        "tracking_status": order.tracking_status,
-        "payment_status": order.payment_status,
-        "payment_method": order.payment_method,
+        "status": order_status(order.status, stage),
+        "stage": stage,
+        "headline": headline,
+        "next_step": next_step,
+        "payment_status": payment_status(
+            order.payment_status, order.payment_method, order.is_finished
+        ),
+        "paid": order.payment_status == 1 if order.payment_status is not None else None,
+        "payment_method": PAYMENT_METHOD.get(order.payment_method)
+        if order.payment_method is not None
+        else None,
         "can_pay": order.can_pay,
         "phone": order.phone,
         "other_open_orders": others or None,
     }
     if raw is not None:
-        found.update(_from_page(order, raw))
-    return {key: value for key, value in found.items() if value is not None}
+        found.update(_from_page(order, raw, now or dt_util.now()))
+    if tracking:
+        found["tracking"] = _from_tracking(tracking)
+    return {key: value for key, value in found.items() if value not in (None, {}, "")}
 
 
-def _from_page(order: OrderSummary, raw: dict[str, Any]) -> dict[str, Any]:
+def _text(value: Any) -> str | None:
+    return value if isinstance(value, str) and value else None
+
+
+def _from_tracking(tracking: dict[str, Any]) -> dict[str, Any] | None:
+    """What the tracking page says besides the stage (nothing while the order is prepared)."""
+    rest = {k: v for k, v in tracking.items() if k not in ("status", "expected_time_slot_range")}
+    return flatten(rest) or None
+
+
+def _moment(value: Any) -> datetime | None:
+    return dt_util.parse_datetime(value) if isinstance(value, str) else None
+
+
+def _from_page(order: OrderSummary, raw: dict[str, Any], now: datetime) -> dict[str, Any]:
     found: dict[str, Any] = {}
+    page = raw.get("order") if isinstance(raw.get("order"), dict) else {}
+    adding = raw.get("addition_details") if isinstance(raw.get("addition_details"), dict) else {}
+    window = page.get("expected_time_slot_range")
+    window = window if isinstance(window, list) and len(window) == 2 else [None, None]
+    cutoff = _moment(adding.get("addition_cutoff"))
+    found.update(
+        {
+            "ordered_at": _text(page.get("status_new_at")),
+            "expected_start": _text(window[0]),
+            "expected_end": _text(window[1]),
+            "items_count": page.get("items_count"),
+            "paid_eur": _text(raw.get("total_price_paid_all_orders_eur")),
+            "amount_due_eur": _text(page.get("payment_difference_eur")),
+            "savings_eur": _text(raw.get("overall_saved_eur")),
+            "discount_eur": _text(page.get("discount_eur")),
+            "voucher_discount_eur": _text(page.get("voucher_discount_eur")),
+            "tip_eur": _text(page.get("tip_eur")),
+            "pay_button_text": _text(page.get("pay_button_text")),
+            "add_products_until": _text(adding.get("addition_cutoff")),
+            "can_add_products": (
+                bool(adding.get("can_have_additional_order")) and (cutoff is None or now < cutoff)
+            )
+            if adding
+            else None,
+            "can_move_order": page.get("user_can_move_order"),
+            "substitution_choice": page.get("products_swap_choice"),
+            "earlier_delivery_requested": page.get("is_earlier_delivery_requested"),
+            "contactless_delivery": page.get("is_contactless_delivery_requested"),
+            "returns_empty_bags": page.get("will_return_empty_bags"),
+            "invoice_requested": page.get("is_invoice_requested"),
+            "note": _text(page.get("note")),
+            "recipient": _text(page.get("contact_name")),
+            "address": _text(page.get("address_serialized")),
+            "missing_items": len(raw["missing_items"])
+            if isinstance(raw.get("missing_items"), list) and raw["missing_items"]
+            else None,
+        }
+    )
+    if _text(page.get("contact_phone")):
+        found["phone"] = page["contact_phone"]
     try:
         detail = OrderDetail.from_api(raw, order.shipping_date)
     except EbagError:
@@ -143,5 +256,4 @@ def _from_page(order: OrderSummary, raw: dict[str, Any]) -> dict[str, Any]:
         ]
         found["products_count"] = len(detail.lines)
         found["products_total_eur"] = str(detail.lines_total_eur)
-    found["details"] = flatten(raw) or None
     return found

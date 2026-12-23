@@ -1355,3 +1355,108 @@ test("a page at the top is left at the top, and a scrolling box inside the panel
   app._render();
   assert.equal(list().scrollTop, 120);
 });
+
+// ---- spending per month ------------------------------------------------------------------
+
+function monthsBack(count, total = "100.00") {
+  const now = new Date();
+  return Array.from({ length: count }, (_, i) => {
+    const d = new Date(now.getFullYear(), now.getMonth() - (count - 1 - i), 1);
+    return { month: `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`, total, orders: 2 };
+  });
+}
+
+async function mountSpend(months, extra = {}) {
+  const mounted = await mount({ "ebag/spend": () => ({ months, complete: true }), ...extra });
+  await mounted.app._showView("overview");
+  await later(30);
+  const card = () => mounted.app.shadowRoot.querySelector('[aria-label="Spending"]');
+  return { ...mounted, card };
+}
+
+test("the Overview adds up what was spent this month, last month and over the year", async () => {
+  const { card } = await mountSpend(monthsBack(14, "100.00"));
+  const text = card().textContent;
+  assert.match(text, /This month/);
+  assert.match(text, /Previous month/);
+  assert.match(text, /Same month last year/);
+  assert.match(text, /Last 12 months/);
+  assert.match(text, /1200\.00 EUR/, "twelve whole months of 100");
+  assert.match(text, /100\.00 EUR a month/);
+  assert.ok(card().querySelector("svg.icon"), "a coin as its picture");
+  assert.equal(card().querySelector("svg.icon").getAttribute("aria-hidden"), "true");
+});
+
+test("without orders the card says there is nothing to add up, and a failure is said", async () => {
+  const none = await mountSpend([]);
+  assert.match(none.card().textContent, /nothing to add up/);
+  assert.equal(none.card().querySelector("#ebag-show-spend"), null);
+  const broken = await mountSpend([], { "ebag/spend": () => { throw new Error("not ready"); } });
+  assert.match(broken.card().textContent, /could not be loaded: not ready/);
+});
+
+test("the graph opens in the same popup, with a bar for each month and the figures as a list", async () => {
+  const { app, card } = await mountSpend(monthsBack(14));
+  card().querySelector("#ebag-show-spend").click();
+  await later(30);
+  const popup = popover(app);
+  assert.equal(popup.getAttribute("role"), "dialog");
+  assert.ok(popup.classList.contains("pinned"));
+  assert.equal(popup.querySelectorAll("rect.bar").length, 12, "the last twelve months to begin with");
+  assert.equal(popup.querySelectorAll("rect.bar.open").length, 1, "the month that is not over looks different");
+  assert.equal(popup.querySelectorAll(".price-table tbody tr").length, 12);
+  assert.match(popup.querySelector(".price-readout").textContent, /month not over/);
+  assert.equal(app.shadowRoot.activeElement?.id, "ebag-price-close", "focus moves into the dialog");
+});
+
+test("all the months can be shown, and the arrow keys read out the others", async () => {
+  const { app, card } = await mountSpend(monthsBack(20));
+  card().querySelector("#ebag-show-spend").click();
+  await later(30);
+  app.shadowRoot.getElementById("ebag-spend-range").click();
+  await later(10);
+  assert.equal(popover(app).querySelectorAll("rect.bar").length, 20);
+  const wrap = popover(app).querySelector(".spend-wrap");
+  const before = popover(app).querySelector(".price-readout").textContent;
+  wrap.dispatchEvent(new window.KeyboardEvent("keydown", { key: "ArrowLeft", bubbles: true }));
+  assert.notEqual(popover(app).querySelector(".price-readout").textContent, before);
+  assert.equal(popover(app).querySelectorAll("rect.bar.selected").length, 1);
+});
+
+test("the graph closes with Close and with Escape, and the focus returns to its button", async () => {
+  const { app, card } = await mountSpend(monthsBack(3));
+  const open = async () => { card().querySelector("#ebag-show-spend").click(); await later(20); };
+  await open();
+  app.shadowRoot.getElementById("ebag-price-close").click();
+  await later(10);
+  assert.equal(popover(app), null);
+  await open();
+  document.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape" }));
+  await later(10);
+  assert.equal(popover(app), null);
+});
+
+test("the graph has the Bigger button of the price history and is drawn again when resized", async () => {
+  const observers = [];
+  globalThis.ResizeObserver = class {
+    constructor(callback) { this.callback = callback; observers.push(this); }
+    observe() {}
+    disconnect() {}
+  };
+  try {
+    const { app, card } = await mountSpend(monthsBack(6));
+    app._setPriceSize(null);
+    card().querySelector("#ebag-show-spend").click();
+    await later(30);
+    const wrap = popover(app).querySelector(".spend-wrap");
+    const width = () => Number(popover(app).querySelector(".spend-plot").getAttribute("width"));
+    const before = width();
+    Object.defineProperty(wrap, "clientWidth", { value: 700, configurable: true });
+    Object.defineProperty(wrap, "clientHeight", { value: 400, configurable: true });
+    for (const watcher of observers) watcher.callback([]);
+    assert.ok(width() > before);
+    assert.match(app.shadowRoot.getElementById("ebag-price-size").textContent, /Bigger/);
+  } finally {
+    delete globalThis.ResizeObserver;
+  }
+});

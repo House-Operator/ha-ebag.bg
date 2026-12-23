@@ -5,6 +5,7 @@ import { statCard } from "../components/stat-card.js";
 import { formatQuantity } from "../lib/format.js";
 import { attentionItems, connectionState, latestOrderLines, orderCountNotes } from "../lib/overview.js";
 import { latestOrderProducts, pastOrdersCard } from "./past-orders.js";
+import { spendCard } from "./spend-card.js";
 
 function accountCard(app, account) {
   const avatar = app._avatarUrl();
@@ -103,5 +104,5 @@ export function overviewPage(app) {
     app._button("Open the cart", () => app._showView("cart"), "primary", true),
     app._button("Scan a product", () => app._showView("cart"), "", true)
   );
-  return [accountCard(app, account), attentionCard(app, account), stats, orderNotes, shortcuts, orderCard(app, account), pastOrdersCard(app), recentCodes(app)];
+  return [accountCard(app, account), attentionCard(app, account), stats, orderNotes, spendCard(app), shortcuts, orderCard(app, account), pastOrdersCard(app), recentCodes(app)];
 }

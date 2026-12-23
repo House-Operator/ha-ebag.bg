@@ -168,6 +168,29 @@ export const STYLE = `
   .past-lines .item.cannot-buy { opacity: .75; }
   .past-totals { margin: var(--ebag-space-2) 0; }
   .past-totals .trend { font-size: 14px; }
+  .price-chart > .spend-wrap { flex-basis: 240px; }
+  .spend-chart > button { align-self: flex-start; margin-top: var(--ebag-space-2); }
+  .spend-plot { position: absolute; left: 0; top: 0; display: block; overflow: visible; }
+  .spend-plot .grid { stroke: var(--ebag-border); stroke-width: 1; }
+  .spend-plot .axis { stroke: var(--ebag-muted); stroke-width: 1; opacity: .6; }
+  .spend-plot .tick { fill: var(--ebag-muted); font-size: 10px; }
+  .spend-plot .plabel { fill: var(--ebag-text); font-size: 10px; font-weight: 500; }
+  .spend-plot .bar { fill: var(--ebag-accent); stroke: var(--ebag-surface); stroke-width: 1; }
+  .spend-plot .bar.open { fill-opacity: .45; stroke: var(--ebag-accent); stroke-dasharray: 3 2; }
+  .spend-plot .bar.selected { stroke: var(--ebag-text); stroke-width: 2; stroke-dasharray: none; }
+  .swatch { display: inline-block; width: 14px; height: 10px; border-radius: 2px; background: var(--ebag-accent); opacity: .45;
+    border: 1px dashed var(--ebag-accent); box-sizing: border-box; }
+  .swatch.full { opacity: 1; border-style: solid; }
+  .spend-card .spend-head { display: flex; align-items: center; gap: var(--ebag-space-2); }
+  .spend-card .spend-head h2 { flex: 1; margin: 0; }
+  .icon .icon-fill { fill: var(--ebag-accent); }
+  .icon .icon-ring { stroke: var(--ebag-accent); }
+  .icon .icon-mark { stroke: var(--ebag-on-accent); }
+  .spend-line { display: flex; justify-content: space-between; gap: var(--ebag-space-3); padding: 6px 0;
+    border-top: 1px solid var(--ebag-border); }
+  .spend-line:first-of-type { border-top: 0; }
+  .spend-line .figure { font-weight: 600; white-space: nowrap; text-align: right; }
+  .spend-line .figure .note { display: block; font-weight: 400; font-size: 12px; color: var(--ebag-muted); white-space: normal; }
   .price-now .big { font-size: 22px; font-weight: 600; }
   .price-pop { display: flex; flex-direction: column; }
   .price-pop > * { flex-shrink: 0; }

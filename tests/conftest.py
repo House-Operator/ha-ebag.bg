@@ -224,9 +224,8 @@ class FakeEbag:
         return web.json_response(self._cart_with_total())
 
     def _cart_with_total(self) -> dict[str, Any]:
-        total = sum(
-            Decimal(i["price_eur"]) * Decimal(str(i["quantity"])) for i in self.cart["items"]
-        )
+        # A cart line's `price_eur` is what the whole line costs, as in an order.
+        total = sum(Decimal(i["price_eur"]) for i in self.cart["items"])
         self.cart["totals_and_savings"]["total_eur"] = str(total)
         return self.cart
 
@@ -247,14 +246,18 @@ class FakeEbag:
         if action == "remove":
             items[:] = [i for i in items if i is not line]
         elif line is not None:
+            unit = Decimal(line["price_eur"]) / Decimal(str(line["quantity"]))
             line["quantity"] = line["quantity"] + quantity if action == "add" else quantity
+            line["price_eur"] = str(
+                (unit * Decimal(str(line["quantity"]))).quantize(Decimal("0.01"))
+            )
         elif action == "add":
             items.append(
                 {
                     "id": 100 + product_id,
                     "product": {"id": product_id, "name": f"Product {product_id}"},
                     "quantity": quantity,
-                    "price_eur": "3.00",
+                    "price_eur": str(Decimal("3.00") * Decimal(str(quantity))),
                     "available": True,
                 }
             )

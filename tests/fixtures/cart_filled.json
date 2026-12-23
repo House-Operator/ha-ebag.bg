@@ -26,10 +26,12 @@
         "id": 4108,
         "name": "Coca-Cola без Захар Zero",
         "name_en": "Coca-Cola Zero no Sugar",
-        "unit_weight_text": "2 л"
+        "unit_weight_text": "2 л",
+        "price_eur": "1.95",
+        "current_price_eur": "1.39"
       },
       "quantity": 2.0,
-      "price_eur": "1.39",
+      "price_eur": "2.78",
       "available": true
     },
     {

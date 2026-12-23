@@ -3,6 +3,7 @@
   "name": "eBag",
   "codeowners": ["@ogizhelev"],
   "config_flow": true,
+  "after_dependencies": ["automation"],
   "dependencies": ["http", "panel_custom"],
   "documentation": "https://github.com/House-Operator/ha-ebag.bg",
   "integration_type": "service",

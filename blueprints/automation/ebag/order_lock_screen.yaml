@@ -3,10 +3,10 @@ blueprint:
   description: >
     Shows your open eBag order on your phone's lock screen, as a Live Activity on iPhone or a
     Live Update on Android: how far the order has come (confirmed, being picked, ready, on its
-    way) as a bar, the delivery slot, and a countdown that the phone runs by itself, to the start
-    of the slot and then to its end. While products can still be added to the order the card says
-    until when. When the order is gone from the list, the card says it was delivered and clears
-    itself.
+    way) as a bar, the delivery slot and total, and a countdown that the phone runs by itself, to
+    the start of the slot and then to its end. When the order is gone from the list, the card
+    says it was delivered and clears itself. The words are short so that they fit on the lock
+    screen.
 
 
     Needs the eBag integration with its Active order sensor, and the Home Assistant Companion
@@ -111,27 +111,20 @@ actions:
                 {%- set e = as_datetime(order.delivery_end, none) if order.delivery_end else none -%}
                 {%- set t = s if s and s > now() else e -%}
                 {{ ((t - now()).total_seconds() | int) if t else 0 }}
-              adding: >-
-                {%- if order.can_add_products and order.add_products_until -%}
-                  {{ (as_datetime(order.add_products_until) | as_local).strftime('%H:%M') }}
-                {%- endif -%}
               total: "{{ order.total_eur ~ nbsp ~ '€' if order.total_eur else '' }}"
           - repeat:
               for_each: "{{ notify_actions }}"
               sequence:
                 - action: "{{ repeat.item }}"
                   data:
-                    title: "eBag"
-                    message: >-
-                      {{ order.headline or 'Поръчка' }}
-                      {%- if adding %} · добавяне до{{ nbsp }}{{ adding }}{% endif %}
-                      {%- if total %} · {{ total }}{% endif %}
+                    title: "{{ 'eBag · ' ~ slot if slot else 'eBag' }}"
+                    message: "{{ short[stage] }}{{ ' · ' ~ total if total }}"
                     data:
                       tag: "{{ tag }}"
                       live_update: true
                       progress: "{{ steps[stage] }}"
                       progress_max: 4
-                      critical_text: "{{ short[stage] }}{{ ' · ' ~ slot if slot }}"
+                      critical_text: "{{ short[stage] }}"
                       chronometer: "{{ seconds > 0 }}"
                       when: "{{ seconds }}"
                       when_relative: true

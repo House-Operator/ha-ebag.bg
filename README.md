@@ -68,18 +68,25 @@ under `active_order`.
 
 ### Lock screen card
 
-[blueprints/automation/ebag/order_lock_screen.yaml](blueprints/automation/ebag/order_lock_screen.yaml)
-shows the open order on a phone's lock screen, as a Live Activity on iPhone or a Live Update
-on Android: a bar for the stage (confirmed, being picked, ready, on its way), the delivery
-slot, until when products can be added, and a countdown that the phone runs by itself (to the
-start of the slot, then to its end). When the order leaves the list it says "Доставена" and
-clears itself after a while. It needs the Companion app (iPhone: iOS 17.2 or later and Home
-Assistant 2026.7 or later; Android 16 or later).
+A blueprint shows the open order on a phone's lock screen, as a Live Activity on iPhone or a
+Live Update on Android: a bar for the stage (confirmed, being picked, ready, on its way), the
+delivery slot and total, and a countdown that the phone runs by itself (to the start of the
+slot, then to its end). When the order leaves the list it says "Доставена" and clears itself
+after a while. The words are short so that they fit the lock screen; the longer headline and the
+cutoff for adding products are attributes of the sensor. It needs the Companion app (iPhone:
+iOS 17.2 or later and Home Assistant 2026.7 or later; Android 16 or later).
 
-To use it, import the blueprint in *Settings → Automations & scenes → Blueprints → Import
-blueprint* with its URL on GitHub, then create an automation from it: pick your phone(s) and the
-**Active order** sensor of the account. The card is refreshed only when the sensor's data
-changes, which is well within the limit of notifications a phone accepts per day.
+The integration installs the blueprint itself: after the next start it is under *Settings →
+Automations & scenes → Blueprints* as "eBag: Active order on the lock screen". Create an
+automation from it, pick your phone(s) and the **Active order** sensor of the account. The card
+is refreshed only when the sensor's data changes, which is well within the limit of
+notifications a phone accepts per day.
+
+An update of the integration updates the blueprint, as long as it is still the one that was
+installed: a copy edited by hand is left alone, and one that was deleted stays deleted. A copy
+imported from GitHub into `blueprints/automation/House-Operator` is updated too. The same file is
+in [blueprints/automation/ebag/](blueprints/automation/ebag/order_lock_screen.yaml) for import by
+URL; the copy under `custom_components/ebag/blueprints` is the one shipped.
 
 ## Cart actions
 

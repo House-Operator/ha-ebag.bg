@@ -1,0 +1,191 @@
+blueprint:
+  name: "eBag: Active order on the lock screen"
+  description: >
+    Shows your open eBag order on your phone's lock screen, as a Live Activity on iPhone or a
+    Live Update on Android: how far the order has come (confirmed, being picked, ready, on its
+    way) as a bar, the delivery slot, and a countdown that the phone runs by itself, to the start
+    of the slot and then to its end. While products can still be added to the order the card says
+    until when. When the order is gone from the list, the card says it was delivered and clears
+    itself.
+
+
+    Needs the eBag integration with its Active order sensor, and the Home Assistant Companion
+    app: on iPhone iOS 17.2 or later and Home Assistant 2026.7 or later, on Android 16 or later.
+    One automation follows one eBag account.
+  domain: automation
+  source_url: https://github.com/House-Operator/ha-ebag.bg/blob/main/blueprints/automation/ebag/order_lock_screen.yaml
+  input:
+    phones:
+      name: Phones
+      description: The phones that show the card (their Home Assistant Companion app).
+      selector:
+        device:
+          multiple: true
+          filter:
+            - integration: mobile_app
+    order_sensor:
+      name: Active order sensor
+      description: The Active order sensor of the eBag account to follow.
+      selector:
+        entity:
+          filter:
+            - integration: ebag
+              domain: sensor
+              device_class: enum
+    open_on_tap:
+      name: Open on tap
+      description: >
+        Optional: the dashboard that opens when you tap the card, such as /ebag-scanner. Copy
+        it from your browser's address bar; the part from the first / after the address is
+        enough. Empty opens Home Assistant's start page.
+      default: ""
+      selector:
+        text:
+    keep_minutes:
+      name: Keep the result for
+      description: How long the "delivered" card stays before it clears itself. 0 clears it at once.
+      default: 15
+      selector:
+        number:
+          min: 0
+          max: 120
+          step: 5
+          unit_of_measurement: min
+
+mode: parallel
+max: 10
+
+triggers:
+  # Any change of the sensor, its attributes included (the stage, the cutoff, the window).
+  - trigger: state
+    entity_id: !input order_sensor
+    id: change
+
+variables:
+  phones: !input phones
+  notify_actions: >-
+    {{ (phones if phones is list else [phones]) | select
+       | map('device_attr', 'name') | map('slugify')
+       | map('regex_replace', '^', 'notify.mobile_app_') | list }}
+  sensor: !input order_sensor
+  open_on_tap: !input open_on_tap
+  keep_minutes: !input keep_minutes
+  tap_url: >-
+    {%- set path = (open_on_tap or '') | trim
+        | regex_replace('^[a-zA-Z][a-zA-Z0-9+.-]*://[^/]*', '') -%}
+    {{ '/' ~ (path | regex_replace('^/+', '')) }}
+  nbsp: "\u00A0"
+  # The steps of an order, in the site's words: the number is how far the bar goes.
+  steps:
+    confirmed: 1
+    picking: 2
+    ready_for_transit: 3
+    in_transit: 4
+  short:
+    confirmed: Потвърдена
+    picking: Събира се
+    ready_for_transit: Готова
+    in_transit: На път
+
+actions:
+  - choose:
+      # The order is on its way: show or refresh the card.
+      - conditions:
+          - condition: template
+            value_template: "{{ is_state(sensor, 'active') }}"
+        sequence:
+          - variables:
+              order: "{{ states[sensor].attributes }}"
+              tag: "ebag-order-{{ order.order_id }}"
+              stage: >-
+                {{ order.stage if order.stage in steps
+                   else ('in_transit' if order.status == 'out_for_delivery' else 'confirmed') }}
+              slot: >-
+                {%- set s = as_datetime(order.delivery_start, none) if order.delivery_start else none -%}
+                {%- set e = as_datetime(order.delivery_end, none) if order.delivery_end else none -%}
+                {{ (s | as_local).strftime('%H:%M') ~ nbsp ~ '–' ~ nbsp
+                   ~ (e | as_local).strftime('%H:%M') if s and e else '' }}
+              # Counts down to the start of the slot, then to its end.
+              seconds: >-
+                {%- set s = as_datetime(order.delivery_start, none) if order.delivery_start else none -%}
+                {%- set e = as_datetime(order.delivery_end, none) if order.delivery_end else none -%}
+                {%- set t = s if s and s > now() else e -%}
+                {{ ((t - now()).total_seconds() | int) if t else 0 }}
+              adding: >-
+                {%- if order.can_add_products and order.add_products_until -%}
+                  {{ (as_datetime(order.add_products_until) | as_local).strftime('%H:%M') }}
+                {%- endif -%}
+              total: "{{ order.total_eur ~ nbsp ~ '€' if order.total_eur else '' }}"
+          - repeat:
+              for_each: "{{ notify_actions }}"
+              sequence:
+                - action: "{{ repeat.item }}"
+                  data:
+                    title: "eBag"
+                    message: >-
+                      {{ order.headline or 'Поръчка' }}
+                      {%- if adding %} · добавяне до{{ nbsp }}{{ adding }}{% endif %}
+                      {%- if total %} · {{ total }}{% endif %}
+                    data:
+                      tag: "{{ tag }}"
+                      live_update: true
+                      progress: "{{ steps[stage] }}"
+                      progress_max: 4
+                      critical_text: "{{ short[stage] }}{{ ' · ' ~ slot if slot }}"
+                      chronometer: "{{ seconds > 0 }}"
+                      when: "{{ seconds }}"
+                      when_relative: true
+                      notification_icon: mdi:cart
+                      notification_icon_color: "#43A047"
+                      color: "#43A047"
+                      progress_bar_direction: increasing
+                      url: "{{ tap_url }}"
+                      clickAction: "{{ tap_url }}"
+                      silent: true
+                      alert_once: true
+
+      # The order has left the list: it was delivered (or turned down).
+      - conditions:
+          - condition: template
+            value_template: >-
+              {{ trigger.from_state is not none and trigger.from_state.state == 'active'
+                 and trigger.to_state is not none and trigger.to_state.state == 'none' }}
+        sequence:
+          - variables:
+              order: "{{ trigger.from_state.attributes }}"
+              tag: "ebag-order-{{ order.order_id }}"
+              turned_down: "{{ order.status == 'rejected' or order.stage == 'cancelled' }}"
+              total: "{{ order.total_eur ~ nbsp ~ '€' if order.total_eur else '' }}"
+          - repeat:
+              for_each: "{{ notify_actions }}"
+              sequence:
+                - action: "{{ repeat.item }}"
+                  data:
+                    title: "eBag"
+                    message: >-
+                      {{ 'Поръчката е отказана' if turned_down else '✓ Доставена' }}
+                      {%- if total %} · {{ total }}{% endif %}
+                    data:
+                      tag: "{{ tag }}"
+                      live_update: true
+                      progress: "{{ 0 if turned_down else 4 }}"
+                      progress_max: 4
+                      critical_text: "{{ 'Отказана' if turned_down else '✓' }}"
+                      chronometer: false
+                      notification_icon: "{{ 'mdi:cart-remove' if turned_down else 'mdi:cart-check' }}"
+                      notification_icon_color: "{{ '#E53935' if turned_down else '#43A047' }}"
+                      color: "{{ '#E53935' if turned_down else '#43A047' }}"
+                      progress_bar_direction: increasing
+                      url: "{{ tap_url }}"
+                      clickAction: "{{ tap_url }}"
+                      alert_once: true
+          - delay:
+              minutes: "{{ keep_minutes }}"
+          - repeat:
+              for_each: "{{ notify_actions }}"
+              sequence:
+                - action: "{{ repeat.item }}"
+                  data:
+                    message: clear_notification
+                    data:
+                      tag: "{{ tag }}"

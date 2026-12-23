@@ -66,6 +66,21 @@ the `tracking` data once a courier is assigned, and the codes for `substitution_
 have not been seen. The diagnostics list the names and types (never values) of both pages
 under `active_order`.
 
+### Lock screen card
+
+[blueprints/automation/ebag/order_lock_screen.yaml](blueprints/automation/ebag/order_lock_screen.yaml)
+shows the open order on a phone's lock screen, as a Live Activity on iPhone or a Live Update
+on Android: a bar for the stage (confirmed, being picked, ready, on its way), the delivery
+slot, until when products can be added, and a countdown that the phone runs by itself (to the
+start of the slot, then to its end). When the order leaves the list it says "Доставена" and
+clears itself after a while. It needs the Companion app (iPhone: iOS 17.2 or later and Home
+Assistant 2026.7 or later; Android 16 or later).
+
+To use it, import the blueprint in *Settings → Automations & scenes → Blueprints → Import
+blueprint* with its URL on GitHub, then create an automation from it: pick your phone(s) and the
+**Active order** sensor of the account. The card is refreshed only when the sensor's data
+changes, which is well within the limit of notifications a phone accepts per day.
+
 ## Cart actions
 
 Four actions change the cart of an account. Choose the account in the action's *Account* field.

@@ -787,6 +787,36 @@ test("a size the person chose is used again when another history is opened", asy
   app._setPriceSize(null);
 });
 
+test("the chart is drawn again at the size of its box when the popup is resized", async () => {
+  const observers = [];
+  globalThis.ResizeObserver = class {
+    constructor(callback) { this.callback = callback; observers.push(this); }
+    observe() {}
+    disconnect() {}
+  };
+  try {
+    const { app, thumb } = await mountPrices();
+    thumb().click();
+    await later(30);
+    const wrap = popover(app).querySelector(".price-plot-wrap");
+    const width = () => Number(popover(app).querySelector(".price-plot").getAttribute("width"));
+    const before = width();
+    const resize = (w, h) => {
+      Object.defineProperty(wrap, "clientWidth", { value: w, configurable: true });
+      Object.defineProperty(wrap, "clientHeight", { value: h, configurable: true });
+      for (const watcher of observers) watcher.callback([]);
+    };
+    resize(700, 400);
+    assert.ok(width() > before, "wider box, wider drawing");
+    assert.equal(Number(popover(app).querySelector(".price-plot").getAttribute("height")), 400);
+    resize(300, 200);
+    assert.ok(width() < 400);
+    assert.match(popover(app).querySelector(".price-readout").textContent, /2026-03-20/, "the price being read stays");
+  } finally {
+    delete globalThis.ResizeObserver;
+  }
+});
+
 test("the line is drawn in a colour class per direction and the markers differ in shape", async () => {
   const { app, thumb } = await mountPrices();
   thumb().click();

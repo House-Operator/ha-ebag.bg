@@ -3,14 +3,14 @@
  * list. Colour is never the only sign: rises and falls also have their own shape (▲ ▼) and
  * words, and the list has every figure. */
 
-import { GLYPH, changeText, layout, nearest, overallText, priceText, rowText, sourceText, summarize, withChanges } from "../lib/price-chart.js";
+import { GLYPH, changeText, dateTicks, layout, nearest, overallText, plotStyle, priceText, rowText, sourceText, summarize, withChanges } from "../lib/price-chart.js";
 import { el } from "./dom.js";
 
 const SVG = "http://www.w3.org/2000/svg";
-const W = 300; // the plot area, in drawing units; the picture scales to the width it has
-const H = 130;
-const MARGIN = { left: 40, right: 12, top: 10, bottom: 24 };
-const MANY = 30; // past this many points only the notable ones get a marker
+// The plot is drawn at the size of the box it is in (so that a popup the person made larger
+// gets a larger chart, not a blown-up small one). These are used until the box has been measured.
+const DEFAULT_BOX = { width: 340, height: 170 };
+const MARGIN = { left: 40, right: 16, top: 20, bottom: 26 };
 
 function svg(tag, attrs = {}, ...children) {
   const node = document.createElementNS(SVG, tag);
@@ -19,11 +19,11 @@ function svg(tag, attrs = {}, ...children) {
   return node;
 }
 
-/* A marker: a triangle for a rise or a fall, a dot otherwise. 8px or more, with a ring in
- * the surface colour so neighbours stay apart. */
-function marker(point, selected) {
+/* A marker: a triangle for a rise or a fall, a dot otherwise. A ring in the surface colour
+ * keeps neighbours apart. */
+function marker(point, selected, base) {
   const { direction } = point.row;
-  const size = selected ? 6.5 : 5;
+  const size = selected ? base + 1.5 : base;
   const attrs = { class: `mark ${direction}${selected ? " selected" : ""}`, "stroke-width": 2 };
   if (direction === "higher") {
     return svg("path", { ...attrs, d: `M${point.x} ${point.y - size} L${point.x + size} ${point.y + size * 0.8} L${point.x - size} ${point.y + size * 0.8} Z` });
@@ -34,10 +34,17 @@ function marker(point, selected) {
   return svg("circle", { ...attrs, cx: point.x, cy: point.y, r: size - 0.5 });
 }
 
-function plot(rows, selected) {
+/* Draws the plot in a box of `box` px. What is drawn depends on how many prices there are
+ * and how much room each has (see plotStyle). */
+function plot(rows, selected, box) {
+  const W = Math.max(120, box.width - MARGIN.left - MARGIN.right);
+  const H = Math.max(70, box.height - MARGIN.top - MARGIN.bottom);
+  const style = plotStyle(rows.length, W);
   const { points, ticks, min, max } = layout(rows, W, H);
   const picture = svg("svg", {
     class: "price-plot",
+    width: W + MARGIN.left + MARGIN.right,
+    height: H + MARGIN.top + MARGIN.bottom,
     viewBox: `0 0 ${W + MARGIN.left + MARGIN.right} ${H + MARGIN.top + MARGIN.bottom}`,
     role: "img",
     "aria-label": `Price line of ${rows.length} prices, from ${rows[0].d} to ${rows[rows.length - 1].d}. The list below has every price.`,
@@ -50,18 +57,19 @@ function plot(rows, selected) {
       svg("text", { class: "tick", x: -6, y: y(tick.value) + 3.5, "text-anchor": "end" }, tick.label)
     );
   }
-  area.append(
-    svg("line", { class: "axis", x1: 0, x2: W, y1: H, y2: H }),
-    svg("text", { class: "tick", x: 0, y: H + 16, "text-anchor": "start" }, rows[0].d)
-  );
-  if (rows.length > 1) {
-    area.append(svg("text", { class: "tick", x: W, y: H + 16, "text-anchor": "end" }, rows[rows.length - 1].d));
+  area.append(svg("line", { class: "axis", x1: 0, x2: W, y1: H, y2: H }));
+  for (const tick of dateTicks(rows, W)) {
+    area.append(
+      svg("line", { class: "axis", x1: tick.x, x2: tick.x, y1: H, y2: H + 4 }),
+      svg("text", { class: "tick", x: tick.x, y: H + 17, "text-anchor": tick.anchor }, tick.label)
+    );
   }
   // Each stretch takes the colour of the change that ends it.
   for (let i = 1; i < points.length; i += 1) {
     area.append(
       svg("line", {
         class: `seg ${points[i].row.direction}`,
+        "stroke-width": style.lineWidth,
         x1: points[i - 1].x,
         y1: points[i - 1].y,
         x2: points[i].x,
@@ -71,24 +79,38 @@ function plot(rows, selected) {
   }
   const crosshair = svg("line", { class: "cross", y1: 0, y2: H });
   area.append(crosshair);
+  if (style.valueLabels) {
+    // Few prices: each is written by its marker, above it (or below when it is at the top).
+    for (const point of points) {
+      const above = point.y - style.markerSize - 5 >= 6;
+      area.append(
+        svg("text", {
+          class: "plabel",
+          x: Math.min(W, Math.max(0, point.x)),
+          y: above ? point.y - style.markerSize - 5 : point.y + style.markerSize + 13,
+          "text-anchor": point.x < 14 ? "start" : point.x > W - 14 ? "end" : "middle",
+        }, priceText(point.row.p))
+      );
+    }
+  }
   const marks = svg("g");
   area.append(marks);
   const lowest = Math.min(...rows.map((row) => Number(row.p)));
   const highest = Math.max(...rows.map((row) => Number(row.p)));
   const notable = (point, index) =>
-    rows.length <= MANY || index === 0 || index === rows.length - 1 || Number(point.row.p) === lowest || Number(point.row.p) === highest;
+    style.allMarkers || index === 0 || index === rows.length - 1 || Number(point.row.p) === lowest || Number(point.row.p) === highest;
   const draw = (index) => {
     const x = points[index].x;
     crosshair.setAttribute("x1", x);
     crosshair.setAttribute("x2", x);
     marks.replaceChildren(
-      ...points.filter((point, i) => i !== index && notable(point, i)).map((point) => marker(point, false)),
-      marker(points[index], true)
+      ...points.filter((point, i) => i !== index && notable(point, i)).map((point) => marker(point, false, style.markerSize)),
+      marker(points[index], true, style.markerSize)
     );
   };
   draw(selected);
   picture.append(area);
-  return { picture, points, draw, area };
+  return { picture, points, draw, area, width: W + MARGIN.left + MARGIN.right };
 }
 
 function readout(rows, index) {
@@ -145,7 +167,8 @@ export function priceChart(points) {
     return root;
   }
   let selected = rows.length - 1;
-  const chart = plot(rows, selected);
+  let box = DEFAULT_BOX;
+  let chart = plot(rows, selected, box);
   const status = el("div", { class: "price-readout", role: "status", "aria-live": "polite", textContent: readout(rows, selected) });
   const select = (index) => {
     selected = Math.max(0, Math.min(rows.length - 1, index));
@@ -159,9 +182,9 @@ export function priceChart(points) {
     aria: { label: "Price chart. Use the left and right arrow keys to move between prices." },
   });
   const at = (event) => {
-    const box = chart.picture.getBoundingClientRect();
-    const scale = (W + MARGIN.left + MARGIN.right) / (box.width || 1);
-    select(nearest(chart.points, (event.clientX - box.left) * scale - MARGIN.left));
+    const rect = chart.picture.getBoundingClientRect();
+    const scale = chart.width / (rect.width || 1);
+    select(nearest(chart.points, (event.clientX - rect.left) * scale - MARGIN.left));
   };
   wrap.addEventListener("pointermove", at);
   wrap.addEventListener("pointerdown", at);
@@ -174,6 +197,22 @@ export function priceChart(points) {
     event.preventDefault();
   });
   wrap.append(chart.picture);
+  // Drawn again at the size the box has, whenever that changes (the popup was resized).
+  if (typeof ResizeObserver === "function") {
+    const watcher = new ResizeObserver(() => {
+      if (!wrap.isConnected) {
+        watcher.disconnect();
+        return;
+      }
+      const next = { width: Math.round(wrap.clientWidth), height: Math.round(wrap.clientHeight) };
+      if (next.width < 120 || next.height < 80) return;
+      if (Math.abs(next.width - box.width) < 2 && Math.abs(next.height - box.height) < 2) return;
+      box = next;
+      chart = plot(rows, selected, box);
+      wrap.replaceChildren(chart.picture);
+    });
+    watcher.observe(wrap);
+  }
   root.append(wrap, status, legend(), priceList(rows));
   return root;
 }

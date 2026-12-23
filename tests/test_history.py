@@ -720,3 +720,45 @@ async def test_the_walks_survive_a_restart(hass: HomeAssistant) -> None:
     await again.async_load()
 
     assert again.walks == history.walks != {}
+
+
+# ---- spending per month ---------------------------------------------------------------
+
+
+def test_the_orders_are_added_up_by_the_month_they_were_delivered(hass: HomeAssistant) -> None:
+    history = PriceHistory(hass)
+    for day, total in (
+        ("2026-11-30", "10.50"),
+        ("2026-12-02", "45.10"),
+        ("2026-12-19", "72.05"),
+        ("2025-12-19", "20.00"),
+    ):
+        history.record_order(f"{day}|{total}", _detail(date.fromisoformat(day)), "ID")
+
+    assert history.spend_by_month() == [
+        {"month": "2025-12", "total": "20.00", "orders": 1},
+        {"month": "2026-11", "total": "10.50", "orders": 1},
+        {"month": "2026-12", "total": "117.15", "orders": 2},
+    ]
+
+
+def test_an_order_without_a_readable_total_is_left_out(hass: HomeAssistant) -> None:
+    history = PriceHistory(hass)
+    history._orders["2026-12-02|oops"] = date(2026, 12, 2)
+
+    assert history.spend_by_month() == []
+    assert PriceHistory(hass).spend_by_month() == []
+
+
+async def test_the_spend_command_gives_the_months(
+    hass: HomeAssistant,
+    client: MagicMock,
+    mock_entry: MockConfigEntry,
+    hass_ws_client: WebSocketGenerator,
+) -> None:
+    await _setup(hass, mock_entry)
+    hass.data[DATA_HISTORY].record_order("2026-12-02|45.10", _detail(date(2026, 12, 2)), "ID")
+
+    reply = await _panel_ws(hass, hass_ws_client, {"type": "ebag/spend"})
+
+    assert reply["result"]["months"] == [{"month": "2026-12", "total": "45.10", "orders": 1}]

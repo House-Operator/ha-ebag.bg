@@ -302,6 +302,37 @@ class PriceHistory:
                 return {int(pid): Decimal(qty) for pid, qty in lines["products"].items()}
         return None
 
+    def spend_by_month(self) -> list[dict[str, Any]]:
+        """What the delivered orders cost, by the month they were delivered, oldest first.
+
+        The total of an order is what was paid for it (its products, delivery and discounts),
+        in euro. Months with no order are not listed. All accounts together: the history does
+        not keep which account an order was made with. Two orders of one day with one total
+        are one in the history, so they count once.
+        """
+        months: dict[str, dict[str, Any]] = {}
+        for key, day in self._orders.items():
+            total = self._order_total(key)
+            if total is None:
+                continue
+            month = months.setdefault(day.strftime("%Y-%m"), {"total": Decimal(0), "orders": 0})
+            month["total"] += total
+            month["orders"] += 1
+        return [
+            {"month": name, "total": str(m["total"]), "orders": m["orders"]}
+            for name, m in sorted(months.items())
+        ]
+
+    def _order_total(self, key: str) -> Decimal | None:
+        # The total in the key is the one the order list gave; the order's own is the fallback.
+        lines = self._order_lines.get(key)
+        for text in (key.partition("|")[2], lines.get("total") if lines else None):
+            try:
+                return Decimal(text)  # type: ignore[arg-type]
+            except (ArithmeticError, ValueError, TypeError):
+                continue
+        return None
+
     def order(self, reference: str) -> dict[str, Any] | None:
         """One order with its products and what each cost, by its key or the site's id.
 

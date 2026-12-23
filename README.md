@@ -271,6 +271,27 @@ price always comes from eBag; the history is only what it is compared with.
 - The history is shared by all accounts, so a product bought through one account is
   compared with what any account paid for it.
 
+### Spending
+
+The panel's **Overview** has a **Spending** card (with a coin as its picture) that adds up what
+the delivered orders cost: this month so far, the previous month (and how it compares with the
+month before), the same month last year, the last 12 months with the monthly average, and the
+year so far.
+
+- **How it is counted:** by the month an order was *delivered*, and each order is what was paid
+  for it, with delivery and discounts (the order's final amount), in euro. The orders of every
+  account are added together, as the history does not keep which account an order was made with.
+  Two delivered orders of one day with the same total are one order in the history, so they count
+  once (the Overview says when that happens). An average covers only the months since your first
+  order, so a short history is not divided by twelve.
+- **The graph:** *Show the graph per month* opens the same popup as the price history: a bar for
+  each month, starting at zero, the last 12 months or all of them. The month that is not over has
+  a lighter bar. Move the pointer or a finger along the bars, or use the arrow keys, to read each
+  month (its total, orders and the change from the month before); *All months as a list* has the
+  same figures as a table. The popup can be made *Bigger* or dragged larger, as for prices, and the
+  graph is drawn again at that size.
+- The websocket command behind it is `ebag/spend`.
+
 ### Past orders and ordering again
 
 The panel's **Overview** shows the **latest order** with its number (the one eBag shows for the

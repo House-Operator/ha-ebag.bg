@@ -57,6 +57,7 @@ WS_SEARCH_PRODUCTS = "ebag/search_products"
 WS_PRICE_HISTORY = "ebag/price_history"
 WS_ORDERS = "ebag/orders"
 WS_ORDER = "ebag/order"
+WS_SPEND = "ebag/spend"
 WS_REORDER = "ebag/reorder"
 
 
@@ -147,6 +148,7 @@ async def async_setup_frontend(hass: HomeAssistant) -> None:
         _ws_orders,
         _ws_order,
         _ws_reorder,
+        _ws_spend,
     ):
         websocket_api.async_register_command(hass, command)
 
@@ -494,6 +496,21 @@ def _ws_orders(
         return
     connection.send_result(
         msg["id"], {"orders": history.orders(), "unlinked": history.unlinked_count}
+    )
+
+
+@websocket_api.websocket_command({vol.Required("type"): WS_SPEND})
+@callback
+def _ws_spend(
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
+) -> None:
+    """What the delivered orders cost per month, for the Overview's spending."""
+    history = hass.data.get(DATA_HISTORY)
+    if history is None:
+        connection.send_error(msg["id"], "not_ready", "The order history is not loaded yet.")
+        return
+    connection.send_result(
+        msg["id"], {"months": history.spend_by_month(), "complete": history.complete}
     )
 
 

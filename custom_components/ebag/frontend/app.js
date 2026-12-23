@@ -88,6 +88,9 @@ export class EbagApp extends HTMLElement {
     this._prices = null; // the product whose price history is open: {productId, name, pinned, rect}
     this._priceSize = readPriceSize(); // {w, h} the person gave the price history, or null
     this._priceCache = new Map(); // product id -> {status, points, error, at}
+    this._spend = null; // what was spent per month: {status, months, error}
+    this._spendOpen = false; // the spending graph is shown in the popup
+    this._spendRange = "12"; // "12" months or "all" in the graph
     this._priceOff = null; // removes the listeners that close an open price history
     this._finders = {}; // product searches by name ("cart", "map"): text, results, answer in flight
     this._view = "overview"; // "overview", "cart" or "barcodes"
@@ -115,6 +118,7 @@ export class EbagApp extends HTMLElement {
 
   disconnectedCallback() {
     this._removePriceListeners();
+    if (this._spendKeys) document.removeEventListener("keydown", this._spendKeys);
     clearTimeout(this._recheckTimer);
     this._stopCamera();
     this._closeNative();
@@ -146,6 +150,45 @@ export class EbagApp extends HTMLElement {
     this._render();
     this._loadLatestOrder();
     if (!this._orderList.loaded) this._ordersLoad();
+    this._loadSpend();
+  }
+
+  /* Reads what the delivered orders cost per month (answered from the saved history). */
+  async _loadSpend() {
+    if (!this._spend?.months) this._spend = { status: "loading", months: [], error: null };
+    try {
+      const answer = await this._ws("ebag/spend");
+      this._spend = { status: "ok", months: answer.months ?? [], error: null };
+    } catch (err) {
+      this._spend = { status: "error", months: this._spend?.months ?? [], error: err.message || String(err) };
+    }
+    this._render();
+  }
+
+  /* Shows the spending graph in the popup, in place of any price history. */
+  _openSpend() {
+    if (this._prices) this._closePrices();
+    this._spendOpen = true;
+    this._spendKeys ??= (event) => {
+      if (event.key === "Escape" && this._spendOpen) this._closeSpend();
+    };
+    document.addEventListener("keydown", this._spendKeys);
+    this._render();
+    this.shadowRoot.getElementById("ebag-price-close")?.focus();
+    if (this._spend?.status !== "ok") this._loadSpend();
+  }
+
+  _closeSpend() {
+    if (!this._spendOpen) return;
+    this._spendOpen = false;
+    document.removeEventListener("keydown", this._spendKeys);
+    this._render();
+    this.shadowRoot.getElementById("ebag-show-spend")?.focus?.({ preventScroll: true });
+  }
+
+  _setSpendRange(range) {
+    this._spendRange = range;
+    this._render();
   }
 
   /* Reads the products of the account's latest order, for the Overview. */

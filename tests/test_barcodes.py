@@ -48,6 +48,7 @@ from custom_components.ebag.panel import (
     _ws_reorder,
     _ws_retry,
     _ws_search_products,
+    _ws_spend,
     async_register_panel,
 )
 
@@ -425,6 +426,7 @@ async def _panel_ws(hass: HomeAssistant, hass_ws_client: WebSocketGenerator, mes
         _ws_orders,
         _ws_order,
         _ws_reorder,
+        _ws_spend,
     ):
         websocket_api.async_register_command(hass, command)
     ws = await hass_ws_client(hass)

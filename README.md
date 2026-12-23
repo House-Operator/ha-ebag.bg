@@ -254,6 +254,14 @@ price always comes from eBag; the history is only what it is compared with.
   without a barcode first, with search (name, product ID, barcode), the prices paid and the
   description. Type a barcode or tap *Scan code* for a product to map it; nothing is mapped
   unless you do.
+- **Per unit, never per line:** every price comparison is of one unit (one pack, or one kg for a
+  weighed product), however many are in the cart: 3 of a product at the same price are *the same
+  price as last time*, not three times dearer. A cart line's unit price is the product's own
+  price in the line; when that is missing it is the line's price divided by its quantity. Earlier
+  versions noted the price of the whole line as a price "seen" for lines of more than one; the
+  first time the history is loaded by this version, such prices (a whole multiple, 2 to 20
+  times, of the price next to them, followed by the price going back to it) are removed. Prices
+  paid in orders are never removed.
 - **Higher or lower:** each cart line (and the product sheet) compares the current unit price
   with the one paid in the last order that had the product, in cents: *▲ 0.20 EUR dearer than
   last time (1.79 EUR on 2026-12-10)*, *▼ cheaper*, or *same price*. Hovering shows the lowest

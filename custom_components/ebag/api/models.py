@@ -436,6 +436,26 @@ class Product:
         )
 
 
+def _cart_unit_price(
+    product: dict[str, Any], line_price: Decimal | None, quantity: float
+) -> tuple[Decimal | None, Decimal | None]:
+    """The price of ONE unit of a cart line, and the line's price when that was used.
+
+    The product in the line carries its own price for one unit (`current_price_eur`, the one
+    charged now, a promotion included); that is used when it is there. Otherwise the line's
+    `price_eur` is taken as what the whole line costs, as in an order, and divided by the
+    quantity, to the cent as the shop shows it. Comparing a line's price with a unit price
+    without this made 3 of a product look three times as dear as 1.
+    """
+    for name in ("current_price_eur", "price_promo_eur", "price_eur"):
+        unit = _amount(product.get(name))
+        if unit is not None and unit > 0:
+            return unit, None
+    if line_price is None or quantity <= 0:
+        return None, line_price
+    return (line_price / Decimal(str(quantity))).quantize(CENT, ROUND_HALF_UP), line_price
+
+
 @dataclass(frozen=True, slots=True)
 class CartItem:
     """One line of the cart."""
@@ -443,16 +463,21 @@ class CartItem:
     product_id: int
     name: str
     quantity: float
+    # The price of ONE unit, never of the whole line (see `_cart_unit_price`).
     unit_price_eur: Decimal | None
     available: bool
     unit_weight_text: str | None
     name_en: str | None = None
     image_url: str | None = None
     image_id: int | None = None
+    line_price_eur: Decimal | None = None  # the line's price, when the unit price came from it
 
     @property
     def line_total_eur(self) -> Decimal | None:
-        """Unit price times quantity, or None without a price."""
+        """What the line costs: unit price times quantity (or the line's own price, when the
+        unit price was worked out from it)."""
+        if self.line_price_eur is not None:
+            return self.line_price_eur
         if self.unit_price_eur is None:
             return None
         return (self.unit_price_eur * Decimal(str(self.quantity))).quantize(Decimal("0.01"))
@@ -467,11 +492,14 @@ class CartItem:
             raise EbagParseError("Cart item has no product id")
         quantity = item.get("quantity")
         image_id = _image_id(product)
+        count = float(quantity) if isinstance(quantity, int | float) else 0.0
+        unit_price, line_price = _cart_unit_price(product, _amount(item.get("price_eur")), count)
         return cls(
             product_id=product_id,
             name=_text(product.get("name")) or _text(product.get("name_en")) or str(product_id),
-            quantity=float(quantity) if isinstance(quantity, int | float) else 0.0,
-            unit_price_eur=_amount(item.get("price_eur")),
+            quantity=count,
+            unit_price_eur=unit_price,
+            line_price_eur=line_price,
             available=item.get("available") is True,
             unit_weight_text=_text(product.get("unit_weight_text")),
             name_en=_text(product.get("name_en")),

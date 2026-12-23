@@ -7,6 +7,7 @@ with, to say whether a product is dearer or cheaper than the last time it was bo
 
 from __future__ import annotations
 
+import logging
 from dataclasses import dataclass, replace
 from datetime import date
 from decimal import ROUND_HALF_UP, Decimal
@@ -37,8 +38,26 @@ CENT = Decimal("0.01")
 DATA_HISTORY: HassKey[PriceHistory] = HassKey("ebag_price_history")
 
 
+_LOGGER = logging.getLogger(__name__)
+
+
 def _cents(value: Decimal) -> Decimal:
     return value.quantize(CENT, ROUND_HALF_UP)
+
+
+def _is_multiple(point: PricePoint, reference: PricePoint, following: PricePoint | None) -> bool:
+    """Whether `point` is 2 to 20 times `reference`, and the price then goes back to it."""
+    base = _cents(reference.unit_price_eur)
+    if base <= 0:
+        return False
+    times = round(_cents(point.unit_price_eur) / base)
+    if not 2 <= times <= 20:
+        return False
+    if abs(_cents(point.unit_price_eur) - times * base) > times * CENT:
+        return False
+    if following is None or following is reference:
+        return True
+    return abs(_cents(following.unit_price_eur) - base) <= base * Decimal("0.3")
 
 
 @dataclass(frozen=True, slots=True)
@@ -175,11 +194,15 @@ class PriceHistory:
         # What the last walk through every page of an account's order list found, by account
         # (config entry id): how many orders the list has, how many were delivered, and so on.
         self.walks: dict[str, dict[str, int]] = {}
+        # Whether prices seen in cart lines of more than one were cleaned out (see
+        # `drop_multiplied_cart_prices`); done once for the history of an earlier version.
+        self._cart_prices_checked = False
 
     async def async_load(self) -> None:
         """Read what was saved."""
         data = await self._store.async_load() or {}
         self.complete = bool(data.get("complete"))
+        self._cart_prices_checked = bool(data.get("cart_prices_checked"))
         self.walks = {
             str(account): {str(k): int(v) for k, v in walk.items()}
             for account, walk in (data.get("walks") or {}).items()
@@ -212,6 +235,10 @@ class PriceHistory:
             int(product_id): [PricePoint.from_dict(point) for point in points]
             for product_id, points in data.get("prices", {}).items()
         }
+        if not self._cart_prices_checked:
+            removed = self.drop_multiplied_cart_prices()
+            if removed:
+                _LOGGER.info("Removed %d prices that were those of several units", removed)
 
     # ---- reading ----------------------------------------------------------
 
@@ -322,6 +349,34 @@ class PriceHistory:
         pending = [p for p in self._products.values() if not p.details_done]
         pending.sort(key=lambda p: (-p.orders, p.product_id))
         return [p.product_id for p in pending]
+
+    def drop_multiplied_cart_prices(self) -> int:
+        """Remove prices that were taken from a cart line of several units as the price of one.
+
+        Before the cart's unit price was worked out properly, 3 of a product in the cart noted
+        3 times its price as a price "seen". Such a point is recognised by being a whole
+        multiple (2 to 20 times) of the price next to it, within a cent a unit, and by the price
+        going back to that price afterwards (or there being nothing after it). A price paid in
+        an order is never removed. Marks the check as done; returns how many were removed.
+        """
+        removed = 0
+        for product_id, points in self._points.items():
+            kept: list[PricePoint] = []
+            for index, point in enumerate(points):
+                following = points[index + 1] if index + 1 < len(points) else None
+                reference = kept[-1] if kept else following
+                if (
+                    point.source == SOURCE_SEEN
+                    and reference is not None
+                    and _is_multiple(point, reference, following)
+                ):
+                    removed += 1
+                    continue
+                kept.append(point)
+            points[:] = kept
+            del product_id
+        self._cart_prices_checked = True
+        return removed
 
     def set_walk(self, account: str, walk: dict[str, int]) -> None:
         """Keep what the last walk through an account's whole order list found."""
@@ -545,6 +600,7 @@ class PriceHistory:
             {
                 "complete": self.complete,
                 "walks": self.walks,
+                "cart_prices_checked": self._cart_prices_checked,
                 "orders": {key: day.isoformat() for key, day in self._orders.items()},
                 "order_lines": self._order_lines,
                 "priced": sorted(self._priced),

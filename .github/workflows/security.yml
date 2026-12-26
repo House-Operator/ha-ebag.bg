@@ -45,8 +45,19 @@ jobs:
         run: pip install pip-audit
       # The integration itself declares no runtime requirements (manifest.json
       # "requirements": []); this audits the test tooling and its resolved tree.
+      # Known, time-boxed exceptions live in .github/pip-audit-ignore.txt (the
+      # Home Assistant test harness pins Pillow/orjson); the file stops being
+      # honoured after its EXPIRES date so the gate fails and forces a review.
       - name: pip-audit
-        run: pip-audit --requirement requirements_test.txt
+        run: |
+          expires="$(sed -n 's/^# EXPIRES: \([0-9-]*\).*/\1/p' .github/pip-audit-ignore.txt)"
+          args=()
+          if [ -n "$expires" ] && [ "$(date -u +%F)" \< "$expires" ]; then
+            while read -r id; do args+=(--ignore-vuln "$id"); done < <(sed -e 's/#.*//' -e '/^[[:space:]]*$/d' .github/pip-audit-ignore.txt)
+          else
+            echo "::warning::.github/pip-audit-ignore.txt has expired (${expires:-no date}); not applying it"
+          fi
+          pip-audit --requirement requirements_test.txt "${args[@]}"
 
   npm-audit:
     name: npm audit (panel tooling)
@@ -99,7 +110,7 @@ jobs:
       - name: Upload SARIF to code scanning
         if: always() && vars.ENABLE_CODE_SCANNING == 'true'
         continue-on-error: true
-        uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4
+        uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
         with:
           sarif_file: trivy-repo.sarif
           category: trivy-repo

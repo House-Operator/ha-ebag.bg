@@ -1,7 +1,10 @@
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
 testpaths = ["tests"]
-markers = ["real_pictures: use the real picture fetch (against a local server or a mock)"]
+markers = [
+  "real_pictures: use the real picture fetch (against a local server or a mock)",
+  "e2e: the integration against a fake eBag site over real HTTP, from setup to removal",
+]
 
 [tool.ruff]
 target-version = "py312"
@@ -15,3 +18,11 @@ select = ["E", "F", "I", "UP", "B", "SIM", "ASYNC", "RUF", "PT"]
 "tests/*" = ["RUF001"]
 # The site's own Bulgarian wording for the stages of an order.
 "custom_components/ebag/active_order.py" = ["RUF001"]
+
+[tool.coverage.run]
+source = ["custom_components/ebag"]
+
+[tool.coverage.report]
+# The whole shipped package, not a chosen part of it.
+fail_under = 90
+show_missing = true

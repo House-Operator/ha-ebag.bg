@@ -12,3 +12,6 @@ __pycache__/
 tests/data/
 
 node_modules/
+coverage.xml
+test-results/
+playwright-report/

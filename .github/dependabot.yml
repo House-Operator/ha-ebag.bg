@@ -14,6 +14,25 @@ updates:
     commit-message:
       prefix: "deps"
     labels: ["dependencies", "python:pip"]
+    # These pins in requirements_test.txt must track Home Assistant's Bluetooth
+    # manifest (the test harness loads it). A major bump on its own can never
+    # resolve against the pinned Home Assistant, so skip majors; patch/minor still
+    # flow and CI's pip resolution rejects any that conflict.
+    ignore:
+      - dependency-name: "bleak"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "bleak-retry-connector"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "bluetooth-adapters"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "bluetooth-auto-recovery"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "bluetooth-data-tools"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "dbus-fast"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "habluetooth"
+        update-types: ["version-update:semver-major"]
     groups:
       minor-and-patch:
         update-types: ["minor", "patch"]

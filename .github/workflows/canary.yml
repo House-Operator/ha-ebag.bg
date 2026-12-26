@@ -1,0 +1,94 @@
+name: Canary
+
+# Not a gate. Once a week the newest versions of everything are installed in a throwaway
+# copy and the whole test ladder is run, so breakage from upstream (Home Assistant, the
+# test harness, Playwright, jsdom) is seen before a Dependabot pull request meets it.
+# One issue is kept open while it is red, and closed when it is green again.
+
+on:
+  schedule:
+    - cron: "41 3 * * 1"
+  workflow_dispatch:
+
+concurrency:
+  group: canary
+  cancel-in-progress: false
+
+permissions: {}
+
+jobs:
+  python:
+    name: Python on the newest dependencies
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.14"
+      - name: Upgrade everything that is not pinned to Home Assistant's Bluetooth manifest
+        run: pip install --upgrade -r requirements_test.txt
+      - run: pip freeze | grep -i -E "^(homeassistant|pytest-homeassistant-custom-component|ruff)=="
+      - run: ruff check .
+      - run: pytest --cov=custom_components/ebag --cov-report=term-missing
+
+  panel:
+    name: Panel on the newest dependencies
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+      - name: Update to the newest versions that package.json allows, ignoring the lock file
+        run: |
+          rm -f package-lock.json
+          npm install --ignore-scripts
+      - run: npm run lint
+      - run: npm run test:coverage
+      - run: npx playwright install --with-deps chromium
+      - run: npm run test:e2e
+
+  report:
+    name: Report
+    needs: [python, panel]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      issues: write
+    steps:
+      - name: Keep one issue while the canary is red, close it when it is green
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          RESULTS: ${{ join(needs.*.result, ',') }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          TITLE: "canary: dependency upgrade breaks tests"
+        run: |
+          existing="$(gh issue list --repo "$REPOSITORY" --state open --search "\"$TITLE\" in:title" --json number --jq '.[0].number // empty')"
+          case "$RESULTS" in
+            *failure*|*cancelled*)
+              body="The weekly canary failed on the newest dependencies: $RUN_URL"
+              if [ -n "$existing" ]; then
+                gh issue comment "$existing" --repo "$REPOSITORY" --body "$body"
+              else
+                gh issue create --repo "$REPOSITORY" --title "$TITLE" --body "$body"
+              fi
+              exit 1
+              ;;
+            *)
+              if [ -n "$existing" ]; then
+                gh issue close "$existing" --repo "$REPOSITORY" --comment "Green again: $RUN_URL"
+              fi
+              ;;
+          esac

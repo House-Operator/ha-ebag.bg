@@ -427,6 +427,25 @@ On the panel's *Barcodes* page:
 2. Use the first button above, or go to *Settings → Devices & services → Add
    integration → eBag*. The button only works once the integration is installed.
 
+## Releases
+
+Releases are cut by [`auto-release.yml`](.github/workflows/auto-release.yml) when a pull
+request is merged to `main`; nobody tags by hand. The version comes from the pull request
+title (Conventional Commits), looked at for every change since the last release:
+
+| Title | Release |
+|---|---|
+| `feat: …` | minor (0.1.0 → 0.2.0) |
+| `fix: …`, `perf: …`, `revert: …`, `security: …` | patch (0.1.0 → 0.1.1) |
+| `feat!: …`, or a `BREAKING CHANGE:` line in the description | major (below 1.0.0 the minor moves instead; going to 1.0.0 is a decision for a person) |
+| `ci:`, `chore:`, `docs:`, `test:`, `build:`, `refactor:`, `style:`, `deps:` | none |
+
+The highest one wins, and nothing is released when nothing releasable landed. The version
+is the git tag; the `version` in `manifest.json` in the repository stays as it is, and the
+`ebag.zip` attached to the release has the real one written into it (that is what HACS
+installs). Release notes are generated from the pull request titles.
+The **PR title** check tells when a title does not follow the format.
+
 ## Signing in
 
 Enter the email and password of your eBag account. If the account uses two-factor
@@ -465,7 +484,8 @@ secret key there. They must belong to the same eBag account.
 
 ```
 python -m venv .venv && .venv/bin/pip install -r requirements_test.txt
-.venv/bin/pytest
+.venv/bin/pytest --ignore=tests/e2e --cov=custom_components/ebag   # fails under 90% coverage
+.venv/bin/pytest tests/e2e                                          # the whole account lifecycle
 .venv/bin/ruff check . && .venv/bin/ruff format --check .
 ```
 
@@ -484,8 +504,22 @@ entry script carries a fingerprint of every file in it. Checks (Node 24):
 ```
 npm ci
 npm run lint
-npm test
+npm run test:coverage                   # jsdom, fails under 90% of lines
+npx playwright install chromium         # once
+npm run test:e2e                        # the panel in a real browser
 ```
+
+### The test ladder
+
+| Layer | Where | What it covers |
+|---|---|---|
+| Unit and integration | `tests/*.py`, `tests/js/*.test.js` | the API client against a fake website, the config flow, the coordinator, entities and services in the Home Assistant test harness; the panel's modules and the real panel in jsdom |
+| Compatibility | `compat (node 22)` in CI, `canary.yml` weekly | the panel on the older LTS Node; everything on the newest dependencies, with an issue while it is red. Python is 3.14 only because Home Assistant dictates it |
+| End to end | `tests/e2e/`, `tests/browser/` | an account from the first sign-in to removal over real HTTP; the panel in Chromium: quantities, swipe to remove, a scanned barcode that adds nothing until confirmed |
+
+CI runs each layer as its own job and `ci` is green only when all pass. Not covered: the
+camera itself (no camera in CI; frames are fed to the decoder by tests) and ZXing's own
+decoding (a minified third-party file).
 
 `docs/frontend-audit.md` describes the panel as it was before the redesign.
 

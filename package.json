@@ -4,11 +4,14 @@
   "type": "module",
   "description": "Checks for the panel in custom_components/ebag/frontend (dev only; nothing here is shipped).",
   "scripts": {
-    "lint": "eslint custom_components/ebag/frontend tests/js",
-    "test": "node --test \"tests/js/*.test.js\""
+    "lint": "eslint custom_components/ebag/frontend tests/js tests/browser playwright.config.js",
+    "test": "node --test \"tests/js/*.test.js\"",
+    "test:coverage": "node --test --experimental-test-coverage --test-coverage-include=\"custom_components/ebag/frontend/**\" --test-coverage-exclude=\"custom_components/ebag/frontend/zxing.min.js\" --test-coverage-lines=90 --test-coverage-branches=80 --test-coverage-functions=80 \"tests/js/*.test.js\"",
+    "test:e2e": "playwright test"
   },
   "devDependencies": {
-    "eslint": "^9.0.0",
+    "@playwright/test": "^1.66.1",
+    "eslint": "^10.17.0",
     "globals": "^15.0.0",
     "jsdom": "^31.3.0"
   }

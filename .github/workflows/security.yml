@@ -1,0 +1,177 @@
+name: Security
+
+# Security scans on PR + merge queue + push to main + weekly. Hosted runners,
+# GITHUB_TOKEN only. CodeQL runs through GitHub *default setup* (not a job here:
+# an advanced-setup job would conflict with it). SARIF uploads to code scanning
+# are gated by the repo variable ENABLE_CODE_SCANNING (set to 'true' here).
+# The `security` job aggregates the hard-gate jobs and is the required check.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  merge_group:
+  schedule:
+    - cron: "17 3 * * 1" # Mon 03:17 UTC
+  workflow_dispatch: {}
+
+concurrency:
+  group: security-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+env:
+  TRIVY_VERSION: "0.77.0"
+  # sha256 of the pinned tarball (from Trivy's published checksums file).
+  TRIVY_SHA256: "c9504e6ff8184b91e8e7266c84ad8538f76347f1e5488e07cb083855883cd9a6"
+
+jobs:
+  pip-audit:
+    name: pip-audit (Python deps)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.14"
+          cache: pip
+          cache-dependency-path: requirements_test.txt
+      - name: Install pip-audit
+        run: pip install pip-audit
+      # The integration itself declares no runtime requirements (manifest.json
+      # "requirements": []); this audits the test tooling and its resolved tree.
+      # Known, time-boxed exceptions live in .github/pip-audit-ignore.txt (the
+      # Home Assistant test harness pins Pillow/orjson); the file stops being
+      # honoured after its EXPIRES date so the gate fails and forces a review.
+      - name: pip-audit
+        run: |
+          expires="$(sed -n 's/^# EXPIRES: \([0-9-]*\).*/\1/p' .github/pip-audit-ignore.txt)"
+          args=()
+          if [ -n "$expires" ] && [ "$(date -u +%F)" \< "$expires" ]; then
+            while read -r id; do args+=(--ignore-vuln "$id"); done < <(sed -e 's/#.*//' -e '/^[[:space:]]*$/d' .github/pip-audit-ignore.txt)
+          else
+            echo "::warning::.github/pip-audit-ignore.txt has expired (${expires:-no date}); not applying it"
+          fi
+          pip-audit --requirement requirements_test.txt "${args[@]}"
+
+  npm-audit:
+    name: npm audit (panel tooling)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+      # Every dependency is a devDependency (nothing here is shipped), so
+      # --omit=dev would audit nothing: audit the full tree.
+      - name: npm audit
+        run: npm audit --audit-level=high
+
+  trivy-repo:
+    name: Trivy (deps, secrets, IaC misconfig)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      security-events: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Trivy
+        run: |
+          set -euo pipefail
+          curl -sSfLo trivy.tgz "https://github.com/aquasecurity/trivy/releases/download/v${TRIVY_VERSION}/trivy_${TRIVY_VERSION}_Linux-64bit.tar.gz"
+          echo "${TRIVY_SHA256}  trivy.tgz" | sha256sum -c -
+          sudo tar -xzf trivy.tgz -C /usr/local/bin trivy
+          rm trivy.tgz
+      - name: Vulnerabilities & secrets (gate on CRITICAL/HIGH)
+        run: trivy fs --scanners vuln,secret --severity CRITICAL,HIGH --exit-code 1 --format table .
+      - name: IaC misconfiguration (gate on CRITICAL/HIGH)
+        run: trivy fs --scanners misconfig --severity CRITICAL,HIGH --exit-code 1 --format table .
+      - name: SARIF report
+        if: always()
+        run: trivy fs --scanners vuln,secret,misconfig --severity CRITICAL,HIGH,MEDIUM --exit-code 0 --format sarif --output trivy-repo.sarif .
+      - name: Upload SARIF artifact
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sarif-trivy-repo
+          path: trivy-repo.sarif
+          if-no-files-found: warn
+      - name: Upload SARIF to code scanning
+        if: always() && vars.ENABLE_CODE_SCANNING == 'true'
+        continue-on-error: true
+        uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        with:
+          sarif_file: trivy-repo.sarif
+          category: trivy-repo
+
+  secret-scan:
+    name: TruffleHog (git-history secrets)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: trufflesecurity/trufflehog@4ef51f69ca6347aaa76a5e64a87eac9c0c909f71 # v3.100.1
+        with:
+          extra_args: --only-verified
+
+  workflow-lint:
+    name: zizmor (workflow security)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: zizmorcore/zizmor-action@1b4550e929643b8b26a62303c6bd64814271a4f1 # v0.9.2
+        with:
+          advanced-security: false
+          min-severity: medium
+
+  dependency-review:
+    name: Dependency review
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/dependency-review-action@bbc44d14a204704ccc493733616cd1e93a0321ec # v5.0.1
+        # Blocking: the repo is public, so the dependency graph is available.
+        with:
+          comment-summary-in-pr: on-failure
+          fail-on-severity: high
+
+  security:
+    name: security
+    needs: [pip-audit, npm-audit, trivy-repo, secret-scan, workflow-lint, dependency-review]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Gate on hard-gate scanners
+        env:
+          RESULTS: ${{ join(needs.*.result, ',') }}
+        run: |
+          echo "job results: $RESULTS"
+          case "$RESULTS" in
+            *failure*|*cancelled*) echo "::error::a security scan failed"; exit 1 ;;
+            *) echo "all security scans passed" ;;
+          esac

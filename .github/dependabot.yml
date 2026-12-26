@@ -1,0 +1,55 @@
+version: 2
+updates:
+  # Test tooling (requirements_test.txt).
+  - package-ecosystem: "pip"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+      time: "05:00"
+      timezone: "Europe/Sofia"
+    cooldown:
+      default-days: 3
+    open-pull-requests-limit: 5
+    commit-message:
+      prefix: "deps"
+    labels: ["dependencies", "python:pip"]
+    groups:
+      minor-and-patch:
+        update-types: ["minor", "patch"]
+
+  # Panel dev tooling (package.json / package-lock.json): eslint, jsdom.
+  - package-ecosystem: "npm"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+      time: "05:00"
+      timezone: "Europe/Sofia"
+    cooldown:
+      default-days: 3
+    open-pull-requests-limit: 5
+    commit-message:
+      prefix: "deps"
+    labels: ["dependencies", "javascript"]
+    groups:
+      minor-and-patch:
+        update-types: ["minor", "patch"]
+
+  # Pinned GitHub Actions SHAs.
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+      time: "05:00"
+      timezone: "Europe/Sofia"
+    cooldown:
+      default-days: 3
+    open-pull-requests-limit: 5
+    commit-message:
+      prefix: "ci"
+    labels: ["dependencies", "github_actions"]
+    groups:
+      minor-and-patch:
+        update-types: ["minor", "patch"]

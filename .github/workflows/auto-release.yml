@@ -1,0 +1,107 @@
+name: Auto release
+
+# Release on merge. Every change reaches main as a squash-merged pull request whose title is
+# the commit subject; the Conventional Commit type of the titles since the last tag decides
+# the next version (see "Releases" in the README):
+#   feat -> minor, fix/perf/revert/security -> patch, `!` or BREAKING CHANGE -> major
+#   (minor while below 1.0), anything else (ci, chore, docs, test, deps ...) -> no release.
+# The version is the git tag; nothing is committed back to main. The release carries
+# ebag.zip, the integration with that version written into its manifest.json, which is
+# what HACS installs (hacs.json: zip_release).
+# GITHUB_TOKEN-created tags and releases start no other workflow, so nothing here depends on
+# `on: push: tags` or `on: release`.
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Only print the version that would be released
+        type: boolean
+        default: false
+
+concurrency:
+  group: auto-release
+  cancel-in-progress: false
+
+permissions: {}
+
+jobs:
+  version:
+    name: Next version
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      next: ${{ steps.version.outputs.next }}
+      current: ${{ steps.version.outputs.current }}
+      bump: ${{ steps.version.outputs.bump }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # the tags and the history since the last one
+          persist-credentials: false
+      - id: version
+        # No tag yet: the first release is the version custom_components/ebag/manifest.json declares.
+        run: python3 .github/scripts/next_version.py --initial 0.1.0
+      - name: Summary
+        env:
+          CURRENT: ${{ steps.version.outputs.current }}
+          NEXT: ${{ steps.version.outputs.next }}
+          BUMP: ${{ steps.version.outputs.bump }}
+        run: |
+          {
+            echo "### Next version"
+            echo "- last release: \`${CURRENT:-none}\`"
+            echo "- bump: \`$BUMP\`"
+            echo "- next: \`${NEXT:-no release}\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  publish:
+    name: Publish
+    needs: version
+    if: needs.version.outputs.next != '' && !(github.event_name == 'workflow_dispatch' && inputs.dry_run)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write # creates the tag and the release
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build ebag.zip with the version in its manifest
+        env:
+          VERSION: ${{ needs.version.outputs.next }}
+        run: |
+          set -euo pipefail
+          staging="$RUNNER_TEMP/ebag"
+          rm -rf "$staging"
+          cp -R custom_components/ebag "$staging"
+          find "$staging" -name __pycache__ -type d -prune -exec rm -rf {} +
+          python3 - "$staging/manifest.json" "$VERSION" <<'PY'
+          import json, sys
+          path, version = sys.argv[1:]
+          with open(path, encoding="utf-8") as fh:
+              manifest = json.load(fh)
+          assert manifest["domain"] == "ebag", manifest["domain"]
+          manifest["version"] = version
+          with open(path, "w", encoding="utf-8") as fh:
+              json.dump(manifest, fh, indent=2, ensure_ascii=False)
+              fh.write("\n")
+          PY
+          (cd "$staging" && zip -qr -X "$GITHUB_WORKSPACE/ebag.zip" .)
+          unzip -p ebag.zip manifest.json | python3 -c "import json,sys; print('manifest version in the zip:', json.load(sys.stdin)['version'])"
+      - name: Create the tag and the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.version.outputs.next }}
+          REPOSITORY: ${{ github.repository }}
+          SHA: ${{ github.sha }}
+        run: |
+          gh release create "v$VERSION" ebag.zip \
+            --repo "$REPOSITORY" \
+            --target "$SHA" \
+            --title "v$VERSION" \
+            --generate-notes

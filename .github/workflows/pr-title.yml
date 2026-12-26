@@ -1,0 +1,32 @@
+name: PR title
+
+# The title of a pull request becomes the commit subject on main, and auto-release.yml decides
+# the next version from it, so it must be a Conventional Commit. A wrong title only means that
+# no release is cut for the change (or a smaller one), which is why this is a check to read, not
+# a required one.
+
+on:
+  pull_request:
+    types: [opened, edited, synchronize, reopened]
+  merge_group:
+
+permissions: {}
+
+jobs:
+  title:
+    name: Conventional title
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check the title
+        if: github.event_name == 'pull_request'
+        env:
+          TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          pattern='^(feat|fix|perf|revert|security|deps|ci|chore|docs|test|build|refactor|style)(\([a-zA-Z0-9._/-]+\))?!?: .+'
+          if [[ "$TITLE" =~ $pattern ]]; then
+            echo "title ok: $TITLE"
+          else
+            echo "::error title=PR title::'$TITLE' is not a Conventional Commit: type(scope)!: summary, with type one of feat, fix, perf, revert, security, deps, ci, chore, docs, test, build, refactor, style"
+            exit 1
+          fi

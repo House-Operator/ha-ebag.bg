@@ -427,6 +427,25 @@ On the panel's *Barcodes* page:
 2. Use the first button above, or go to *Settings → Devices & services → Add
    integration → eBag*. The button only works once the integration is installed.
 
+## Releases
+
+Releases are cut by [`auto-release.yml`](.github/workflows/auto-release.yml) when a pull
+request is merged to `main`; nobody tags by hand. The version comes from the pull request
+title (Conventional Commits), looked at for every change since the last release:
+
+| Title | Release |
+|---|---|
+| `feat: …` | minor (0.1.0 → 0.2.0) |
+| `fix: …`, `perf: …`, `revert: …`, `security: …` | patch (0.1.0 → 0.1.1) |
+| `feat!: …`, or a `BREAKING CHANGE:` line in the description | major (below 1.0.0 the minor moves instead; going to 1.0.0 is a decision for a person) |
+| `ci:`, `chore:`, `docs:`, `test:`, `build:`, `refactor:`, `style:`, `deps:` | none |
+
+The highest one wins, and nothing is released when nothing releasable landed. The version
+is the git tag; the `version` in `manifest.json` in the repository stays as it is, and the
+`ebag.zip` attached to the release has the real one written into it (that is what HACS
+installs). Release notes are generated from the pull request titles.
+The **PR title** check tells when a title does not follow the format.
+
 ## Signing in
 
 Enter the email and password of your eBag account. If the account uses two-factor

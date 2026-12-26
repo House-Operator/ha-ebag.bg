@@ -1,0 +1,13 @@
+<!doctype html>
+<html lang="en">
+  <head><meta charset="utf-8" /><title>eBag panel (test page)</title></head>
+  <body>
+    <!-- Mounts the panel as Home Assistant does. `window.__ws` answers its websocket calls. -->
+    <script type="module">
+      import "/custom_components/ebag/frontend/ebag-scanner.js";
+      const panel = document.createElement("ebag-scanner");
+      document.body.append(panel);
+      panel.hass = { auth: { external: null }, states: {}, callWS: (message) => window.__ws(message) };
+    </script>
+  </body>
+</html>
